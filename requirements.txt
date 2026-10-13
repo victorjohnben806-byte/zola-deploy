@@ -1,0 +1,14 @@
+Flask
+requests
+PyPDF2
+python-docx
+duckduckgo-search
+firebase-admin
+google-auth
+google-auth-oauthlib
+google-api-python-client
+langchain-core
+langchain-google-community
+langchain-groq
+langgraph
+pydantic

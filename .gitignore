@@ -1,0 +1,26 @@
+# Secrets / credentials
+.env
+.env.*
+!.env.example
+client_secrets.json
+credentials.json
+firebase_service_account.json
+tokens/
+
+# Local databases / user data
+*.sqlite
+*.sqlite-*
+database.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
