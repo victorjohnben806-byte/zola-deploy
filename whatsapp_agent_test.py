@@ -50,8 +50,8 @@ except Exception as e:
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.environ["FLASK_SECRET_KEY"]
-# Production deployments must use HTTPS. Do not enable OAUTHLIB_INSECURE_TRANSPORT.
 
+# Production deployments must use HTTPS. Do not enable OAUTHLIB_INSECURE_TRANSPORT.
 SCOPES = [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -130,14 +130,14 @@ def oauth2callback():
         print(f"[OAuth Profile Fetch Error] {e}")
         user_email = 'authenticated_user'
         user_name = 'User'
-
+        
     session['user_id'] = user_email
     session['user_name'] = user_name
        
     token_path = os.path.join('tokens', f'{user_email}.json')
     with open(token_path, 'w') as token_file:
         token_file.write(credentials.to_json())
-
+        
     db = load_db()
     if user_email not in db["users"]:
         db["users"][user_email] = {}
@@ -280,7 +280,7 @@ def create_agent_for_user(user_id: str):
     calendar_service = build('calendar', 'v3', credentials=creds)
     drive_service = build('drive', 'v3', credentials=creds)
     gmail_toolkit = GmailToolkit(api_resource=gmail_service)
-
+    
     def search_google_drive(query: str = "") -> str:
         try:
             q_str = f"name contains '{query}' or fullText contains '{query}'" if query else ""
@@ -426,6 +426,7 @@ def create_agent_for_user(user_id: str):
         g_compose_tool, g_search_tool,
         f_join_tool, f_fetch_tool, f_leave_tool
     ] + default_gmail_tools
+    
     safe_tools = [SafeToolWrapper(name=t.name, description=t.description, args_schema=t.get_input_schema(), target_tool=t) for t in base_tools]
    
     db = load_db()
@@ -672,7 +673,6 @@ HOME_HTML = """
             transition: transform 0.2s, background-color 0.2s;
         }
         .google-auth-btn:hover { background: #F3F4F6; transform: translateY(-1px); }
-
         /* MAIN DASHBOARD */
         #chat-screen { flex-direction: row; }
         .sidebar {
@@ -752,7 +752,6 @@ HOME_HTML = """
             font-family: inherit;
         }
         .logout-btn:hover { background: var(--bg-surface-hover); color: #FFF; }
-
         /* Welcome Empty View */
         .welcome-container {
             flex: 1;
@@ -819,7 +818,6 @@ HOME_HTML = """
         }
         .card-text h4 { font-size: 14px; font-weight: 600; color: #FFF; }
         .card-text p { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
-
         /* Chat Stream View */
         .chat-messages {
             flex: 1;
@@ -877,7 +875,6 @@ HOME_HTML = """
             font-weight: 600;
         }
         .audio-play-btn:hover { opacity: 0.8; }
-
         /* Animated Typing Dots inside Chat Bubble */
         .typing-dots {
             display: inline-flex;
@@ -899,7 +896,6 @@ HOME_HTML = """
             0%, 80%, 100% { transform: scale(0); opacity: 0.3; }
             40% { transform: scale(1); opacity: 1; }
         }
-
         /* Input Dock */
         .chat-input-wrapper { padding: 20px; max-width: 800px; margin: 0 auto; width: 100%; }
         .chat-input-container {
@@ -967,7 +963,6 @@ HOME_HTML = """
             border-radius: 20px;
             width: fit-content;
         }
-
         /* Camera Modal */
         #camera-modal { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:3000; align-items:center; justify-content:center; flex-direction:column; }
         #webcam-video { width: 100%; max-width: 500px; border-radius: 16px; transform: scaleX(-1); border: 1px solid var(--border-color); }
@@ -976,6 +971,104 @@ HOME_HTML = """
             100% { opacity: 1; transform: scale(1); }
         }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
+        html {
+            width: 100%;
+            max-width: 100%;
+            overflow-x: clip;
+        }
+        body {
+            width: 100%;
+            max-width: 100%;
+            overflow-x: clip;
+        }
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+        .screen {
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
+        }
+        .screen > * {
+            min-width: 0;
+        }
+        .chat-messages,
+        .chat-input-wrapper {
+            width: 100%;
+            max-width: 800px;
+            min-width: 0;
+        }
+        .message {
+            min-width: 0;
+            max-width: 100%;
+        }
+        .message-content {
+            min-width: 0;
+            max-width: 85%;
+            overflow-wrap: anywhere;
+            word-break: normal;
+        }
+        .message-content img,
+        .message-content video,
+        .message-content table {
+            max-width: 100%;
+        }
+        .message-content pre {
+            max-width: 100%;
+            overflow-x: auto;
+        }
+        .message-content pre code {
+            overflow-wrap: normal;
+        }
+        .chat-input-container {
+            width: 100%;
+            min-width: 0;
+            max-width: 100%;
+        }
+        .chat-input-container textarea {
+            width: 100%;
+            min-width: 0;
+        }
+        /* Small phone screens */
+        @media (max-width: 600px) {
+            .chat-messages {
+                padding: 16px 10px;
+                gap: 14px;
+            }
+            .chat-input-wrapper {
+                padding: 10px;
+            }
+            .message {
+                gap: 8px;
+            }
+            .message-content {
+                max-width: calc(100% - 42px);
+                padding: 12px;
+                font-size: 14px;
+            }
+            .avatar {
+                flex-shrink: 0;
+                width: 30px;
+                height: 30px;
+            }
+            .chat-input-container {
+                padding: 6px 8px;
+                gap: 4px;
+            }
+            .tool-btn {
+                width: 32px;
+                height: 32px;
+                flex-shrink: 0;
+            }
+            .send-btn {
+                width: 36px;
+                height: 36px;
+                flex-shrink: 0;
+            }
+            textarea {
+                font-size: 16px;
+            }
+        }
     </style>
 </head>
 <body>
@@ -1161,7 +1254,6 @@ HOME_HTML = """
                     document.getElementById('auth-screen').classList.add('active');
                 }
             }, 1200);
-
             // Pre-warm SpeechSynthesis voices
             if ('speechSynthesis' in window) {
                 window.speechSynthesis.onvoiceschanged = function() {
@@ -1264,15 +1356,12 @@ HOME_HTML = """
                 const match = voices.find(v => v.name.includes(name) || v.name === name);
                 if (match) return match;
             }
-
             // Fallback to any voice with 'Natural', 'Neural', or 'Google' in English
             const naturalEnglish = voices.find(v => v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Neural') || v.name.includes('Google')));
             if (naturalEnglish) return naturalEnglish;
-
             // Fallback to standard English voice
             const englishVoice = voices.find(v => v.lang.startsWith('en-US') || v.lang.startsWith('en-GB') || v.lang.startsWith('en'));
             if (englishVoice) return englishVoice;
-
             return voices[0];
         }
 
@@ -1287,11 +1376,9 @@ HOME_HTML = """
                 if (btnElement) btnElement.innerHTML = '🔊 Play Response';
                 return;
             }
-
             // Remove HTML, markdown tags, and formatting symbols for clear speech
             const cleanText = text.replace(/<[^>]*>/g, '').replace(/[*_#`~]/g, '').trim();
             if (!cleanText) return;
-
             window.speechSynthesis.cancel();
             activeSpeechUtterance = new SpeechSynthesisUtterance(cleanText);
             
@@ -1302,7 +1389,6 @@ HOME_HTML = """
             }
             activeSpeechUtterance.rate = 0.98; // Realistic conversational speed
             activeSpeechUtterance.pitch = 1.02; // Warm inflection
-
             if (btnElement) btnElement.innerHTML = '⏹️ Stop Playing';
             activeSpeechUtterance.onend = function() {
                 if (btnElement) btnElement.innerHTML = '🔊 Play Response';
@@ -1467,7 +1553,6 @@ HOME_HTML = """
             
             document.getElementById('send-btn').disabled = true;
             showTypingIndicator();
-
             try {
                 const response = await fetch('/api/chat', {
                     method: 'POST',
