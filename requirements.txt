@@ -12,3 +12,4 @@ langchain-google-community
 langchain-groq
 langgraph
 pydantic
+gunicorn
