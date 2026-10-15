@@ -13,3 +13,4 @@ langchain-groq
 langgraph
 pydantic
 gunicorn
+langgraph-checkpoint-sqlite
