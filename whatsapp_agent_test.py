@@ -97,8 +97,8 @@ def save_db(db_data):
 # ========================================================
 @app.route('/login')
 def login():
-    flow = Flow.from_client_secrets_file('client_secrets.json', scopes=SCOPES)
-    flow.redirect_uri = "https://raw-classification-tank-don.trycloudflare.com/oauth2callback"
+    flow = Flow.from_client_config(json.loads(os.environ["GOOGLE_CLIENT_SECRETS_JSON"]), scopes=SCOPES)
+    flow.redirect_uri = "https://zola-deploy.onrender.com/oauth2callback"
     authorization_url, state = flow.authorization_url(
         access_type='offline',
         prompt='consent',
@@ -112,8 +112,8 @@ def login():
 @app.route('/oauth2callback')
 def oauth2callback():
     state = session.get('state')
-    flow = Flow.from_client_secrets_file('client_secrets.json', scopes=SCOPES, state=state)
-    flow.redirect_uri = "https://raw-classification-tank-don.trycloudflare.com/oauth2callback"
+    flow = Flow.from_client_config(json.loads(os.environ["GOOGLE_CLIENT_SECRETS_JSON"]), scopes=SCOPES, state=state)
+    flow.redirect_uri = "https://zola-deploy.onrender.com/oauth2callback"
    
     if 'code_verifier' in session:
         flow.code_verifier = session['code_verifier']
