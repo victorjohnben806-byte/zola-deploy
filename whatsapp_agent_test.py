@@ -33,24 +33,20 @@ from langchain_core.tools import tool, BaseTool, StructuredTool
 from duckduckgo_search import DDGS
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.sqlite import SqliteSaver
-
 # ========================================================
 # 🔑 API KEYS & APP INIT
 # ========================================================
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 FIREFLIES_API_KEY = os.environ.get("FIREFLIES_API_KEY")
-
 try:
     if not firebase_admin._apps:
         cred = credentials.Certificate("firebase_service_account.json")
         firebase_admin.initialize_app(cred)
 except Exception as e:
     print(f"[Firebase Init Warning] Mobile push requires firebase_service_account.json: {e}")
-
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.environ["FLASK_SECRET_KEY"]
-
 # Production deployments must use HTTPS. Do not enable OAUTHLIB_INSECURE_TRANSPORT.
 SCOPES = [
     "openid",
@@ -60,21 +56,17 @@ SCOPES = [
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/drive"
 ]
-
 # ========================================================
 # DATABASE & MEMORY
 # ========================================================
 if not os.path.exists("tokens"):
     os.makedirs("tokens")
-
 DB_FILE = "database.json"
 conn = sqlite3.connect("chat_history.sqlite", check_same_thread=False)
 memory = SqliteSaver(conn)
 memory.setup()
-
 LATEST_ATTACHMENTS = {}
 SEEN_EMAIL_IDS = set()
-
 def load_db():
     if not os.path.exists(DB_FILE):
         return {"users": {}, "tasks": {}, "reminders": {}}
@@ -87,11 +79,9 @@ def load_db():
             return data
     except Exception:
         return {"users": {}, "tasks": {}, "reminders": {}}
-
 def save_db(db_data):
     with open(DB_FILE, "w") as f:
         json.dump(db_data, f, indent=4)
-
 # ========================================================
 # FLASK AUTH ROUTES
 # ========================================================
@@ -108,7 +98,6 @@ def login():
     session['state'] = state
     session['code_verifier'] = flow.code_verifier
     return redirect(authorization_url)
-
 @app.route('/oauth2callback')
 def oauth2callback():
     state = session.get('state')
@@ -146,12 +135,10 @@ def oauth2callback():
     save_db(db)
    
     return redirect('/')
-
 @app.route('/logout')
 def logout():
     session.clear()
     return redirect('/')
-
 # ========================================================
 # GLOBAL TOOLS
 # ========================================================
@@ -160,7 +147,6 @@ def search_duckduckgo(query: str) -> str:
     """Search the web using DuckDuckGo."""
     with DDGS() as ddgs:
         return str([r for r in ddgs.text(query, max_results=3)])
-
 def send_mobile_push_notification(device_token: str, title: str, body: str):
     try:
         if not firebase_admin._apps: return
@@ -173,7 +159,6 @@ def send_mobile_push_notification(device_token: str, title: str, body: str):
         messaging.send(msg)
     except Exception as e:
         print(f"[Push Error] {e}")
-
 @tool
 def schedule_reminder(user_id: str, task_name: str, event_time_iso: str, pre_reminders_minutes: list[int]) -> str:
     """Schedules a to-do task and specific mobile push notifications prior to the event."""
@@ -202,7 +187,6 @@ def schedule_reminder(user_id: str, task_name: str, event_time_iso: str, pre_rem
     })
     save_db(db)
     return f"Task '{task_name}' added to to-do list. Reminders scheduled {pre_reminders_minutes} mins prior."
-
 @tool
 def add_monitoring_task(user_id: str, task_description: str) -> str:
     """Use to set a continuous background monitoring task. MUST pass the user_id."""
@@ -212,7 +196,6 @@ def add_monitoring_task(user_id: str, task_description: str) -> str:
     db["tasks"][user_id][task_id] = task_description
     save_db(db)
     return f"Task {task_id} added for {user_id}."
-
 @tool
 def remove_monitoring_task(user_id: str, task_id: str) -> str:
     """Use to remove a completed task. MUST pass the user_id."""
@@ -222,7 +205,6 @@ def remove_monitoring_task(user_id: str, task_id: str) -> str:
         save_db(db)
         return f"Task {task_id} removed."
     return "Task ID not found."
-
 def send_fireflies_bot_to_meeting(meeting_url: str, meeting_name: str = "Zola AI Meeting") -> str:
     api_key = FIREFLIES_API_KEY
     if not api_key: return "Error: FIREFLIES_API_KEY is not set in environment."
@@ -231,7 +213,6 @@ def send_fireflies_bot_to_meeting(meeting_url: str, meeting_name: str = "Zola AI
     payload = {"query": query, "variables": {"meetingLink": meeting_url, "title": meeting_name}}
     try: return f"Fireflies Bot Response: {requests.post('https://api.fireflies.ai/graphql', json=payload, headers=headers).text}"
     except Exception as e: return f"Fireflies Error: {str(e)}"
-
 def fetch_fireflies_transcripts(limit: int = 5) -> str:
     api_key = FIREFLIES_API_KEY
     if not api_key: return "Error: FIREFLIES_API_KEY is not set."
@@ -239,7 +220,6 @@ def fetch_fireflies_transcripts(limit: int = 5) -> str:
     query = "query Transcripts($limit: Int) { transcripts(limit:$limit) { id title date summary { action_items overview } } }"
     try: return f"Fireflies Transcripts: {requests.post('https://api.fireflies.ai/graphql', json={'query': query, 'variables': {'limit': limit}}, headers=headers).text}"
     except Exception as e: return f"Fireflies Error: {str(e)}"
-
 def leave_fireflies_meeting(meeting_url: str) -> str:
     api_key = FIREFLIES_API_KEY
     if not api_key: return "Error: FIREFLIES_API_KEY is not set."
@@ -247,11 +227,9 @@ def leave_fireflies_meeting(meeting_url: str) -> str:
     query = "mutation StopLiveMeeting($meetingLink: String!) { stopLiveMeeting(meeting_link:$meetingLink) { success } }"
     try: return f"Fireflies Leave Response: {requests.post('https://api.fireflies.ai/graphql', json={'query': query, 'variables': {'meetingLink': meeting_url}}, headers=headers).text}"
     except Exception as e: return f"Fireflies Error: {str(e)}"
-
 f_join_tool = StructuredTool.from_function(func=send_fireflies_bot_to_meeting, name="send_fireflies_bot", description="Deploy the Fireflies bot to join a meeting link.")
 f_fetch_tool = StructuredTool.from_function(func=fetch_fireflies_transcripts, name="fetch_fireflies_transcripts", description="Fetch transcripts, action items, and notes from recorded meetings.")
 f_leave_tool = StructuredTool.from_function(func=leave_fireflies_meeting, name="leave_fireflies_meeting", description="Stop the Fireflies bot and make it leave an active meeting.")
-
 class SafeToolWrapper(BaseTool):
     name: str
     description: str
@@ -266,7 +244,6 @@ class SafeToolWrapper(BaseTool):
             return final_string[:10000] + "\n...[Truncated]" if len(final_string) > 10000 else final_string
         except Exception as e:
             return f"Error executing tool: {str(e)}"
-
 # ========================================================
 # AGENT BUILDER
 # ========================================================
@@ -289,7 +266,6 @@ def create_agent_for_user(user_id: str):
             if not items: return "No matching files found."
             return "\n\n".join([f"Name: {f.get('name')}\nType: {f.get('mimeType')}\nLink: {f.get('webViewLink')}\nID: {f.get('id')}" for f in items])
         except Exception as e: return f"Drive Search Error: {str(e)}"
-
     def create_drive_folder(folder_name: str, parent_folder_id: str = "") -> str:
         try:
             metadata = {'name': folder_name, 'mimeType': 'application/vnd.google-apps.folder'}
@@ -297,7 +273,6 @@ def create_agent_for_user(user_id: str):
             folder = drive_service.files().create(body=metadata, fields='id, webViewLink').execute()
             return f"Folder '{folder_name}' created.\nID: {folder.get('id')}\nLink: {folder.get('webViewLink')}"
         except Exception as e: return f"Folder Error: {str(e)}"
-
     def upload_attached_file_to_drive(parent_folder_id: str = "") -> str:
         try:
             file_obj = LATEST_ATTACHMENTS.get(user_id)
@@ -308,7 +283,6 @@ def create_agent_for_user(user_id: str):
             file = drive_service.files().create(body=metadata, media_body=media, fields='id, webViewLink').execute()
             return f"File '{file_obj['name']}' uploaded.\nID: {file.get('id')}\nLink: {file.get('webViewLink')}"
         except Exception as e: return f"Upload Error: {str(e)}"
-
     def create_text_file_in_drive(file_name: str, content: str, parent_folder_id: str = "") -> str:
         try:
             metadata = {'name': file_name}
@@ -317,14 +291,12 @@ def create_agent_for_user(user_id: str):
             file = drive_service.files().create(body=metadata, media_body=media, fields='id, webViewLink').execute()
             return f"File '{file_name}' created.\nID: {file.get('id')}\nLink: {file.get('webViewLink')}"
         except Exception as e: return f"Create Error: {str(e)}"
-
     def share_drive_item(file_id: str, role: str = "reader") -> str:
         try:
             permission = {'type': 'anyone', 'role': role}
             drive_service.permissions().create(fileId=file_id, body=permission).execute()
             return f"Permissions updated! Anyone with the link is now a {role}."
         except Exception as e: return f"Sharing Error: {str(e)}"
-
     def read_drive_file(file_id: str) -> str:
         try:
             file = drive_service.files().get(fileId=file_id, fields='mimeType, name').execute()
@@ -358,7 +330,6 @@ def create_agent_for_user(user_id: str):
                 return f"Cannot read file '{file_name}': Unsupported mimeType {mime_type}."
         except Exception as e:
             return f"Read File Error: {str(e)}"
-
     def search_calendar_events_detailed(query: str = "") -> str:
         try:
             now = datetime.utcnow().isoformat() + 'Z'
@@ -369,7 +340,6 @@ def create_agent_for_user(user_id: str):
             if not events: return "No events found."
             return "\n\n".join([f"Event: {e.get('summary')}\nTime: {e.get('start', {}).get('dateTime')}\nDesc: {e.get('description', '')}" for e in events])
         except Exception as e: return f"Calendar Error: {str(e)}"
-
     def create_meeting_event(summary: str, start_datetime_iso: str, end_datetime_iso: str, emails_to_invite: str = "") -> str:
         try:
             attendees = [{'email': e.strip()} for e in emails_to_invite.split(',')] if emails_to_invite else []
@@ -383,7 +353,6 @@ def create_agent_for_user(user_id: str):
             event = calendar_service.events().insert(calendarId='primary', body=body, conferenceDataVersion=1).execute()
             return f"Meeting created!\nEvent: {event.get('summary')}\nMeet Link: {event.get('hangoutLink')}\nID: {event.get('id')}"
         except Exception as e: return f"Meeting Error: {str(e)}"
-
     def compose_html_email(to_email: str, subject: str, html_body: str) -> str:
         try:
             msg = MIMEMultipart()
@@ -393,7 +362,6 @@ def create_agent_for_user(user_id: str):
             gmail_service.users().messages().send(userId='me', body={'raw': raw}).execute()
             return f"Successfully sent new email to {to_email}"
         except Exception as e: return f"Failed to send: {str(e)}"
-
     def search_gmail_custom(query: str = "") -> str:
         try:
             results = gmail_service.users().messages().list(userId='me', q=query, maxResults=5).execute()
@@ -406,7 +374,6 @@ def create_agent_for_user(user_id: str):
                 res.append(f"ID: {m['id']}\nSubject: {subject}\nSnippet: {msg.get('snippet', '')}")
             return "\n\n".join(res)
         except Exception as e: return f"Gmail Search Error: {str(e)}"
-
     c_search_tool = StructuredTool.from_function(func=search_calendar_events_detailed, name="search_calendar_events_detailed", description="Search calendar.")
     c_meet_tool = StructuredTool.from_function(func=create_meeting_event, name="create_meeting_event", description="Create calendar event with a Google Meet Link. Pass ISO times.")
     d_search_tool = StructuredTool.from_function(func=search_google_drive, name="search_google_drive", description="Search Google Drive files.")
@@ -439,7 +406,6 @@ def create_agent_for_user(user_id: str):
     )
     llm = ChatGroq(model=os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"), max_tokens=800)
     return create_react_agent(llm, tools=safe_tools, checkpointer=memory, prompt=system_prompt)
-
 # ========================================================
 # BACKGROUND ENGINE
 # ========================================================
@@ -492,7 +458,6 @@ def run_autonomous_background_engine():
         except Exception as e:
             print(f"[Autonomous Engine Loop Error] {e}")
         time.sleep(30)
-
 # ========================================================
 # FRONTEND TEMPLATE
 # ========================================================
@@ -1069,6 +1034,84 @@ HOME_HTML = """
                 font-size: 16px;
             }
         }
+        @media screen and (max-width: 600px) {
+    html,
+    body {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+    }
+    #chat-screen {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        flex-direction: column;
+    }
+    /* Remove the oversized desktop sidebar */
+    #chat-screen .sidebar {
+        display: none !important;
+    }
+    /* Let the main chat use the entire screen */
+    #chat-screen .chat-main {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        height: 100%;
+        flex: 1 1 auto;
+    }
+    /* Fit the header controls on a narrow screen */
+    #chat-screen .chat-header {
+        padding: 12px;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+    #chat-screen .chat-header > * {
+        min-width: 0;
+        max-width: 100%;
+    }
+    /* Use the full available width for dashboard content */
+    #chat-screen .chat-messages,
+    #chat-screen .chat-input-wrapper {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+    #chat-screen .message {
+        min-width: 0;
+        max-width: 100%;
+    }
+    #chat-screen .message-content {
+        min-width: 0;
+        max-width: calc(100% - 38px);
+        overflow-wrap: anywhere;
+    }
+    /* Keep feature cards from stretching beyond the screen */
+    #chat-screen .action-cards,
+    #chat-screen .action-card,
+    #chat-screen .card-left,
+    #chat-screen .welcome-view {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+    }
+    #chat-screen .card-left {
+        gap: 10px;
+    }
+    #chat-screen .chat-input-container {
+        width: 100%;
+        min-width: 0;
+        padding: 6px;
+        gap: 4px;
+    }
+    #chat-screen .chat-input-container textarea {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+        font-size: 16px;
+    }
+}
     </style>
 </head>
 <body>
@@ -1274,7 +1317,6 @@ HOME_HTML = """
             document.getElementById('chat-messages').innerHTML = '';
             document.getElementById('welcome-view').style.display = 'flex';
         }
-
         function toggleVoice() {
             if (isRecording) {
                 shouldKeepListening = false;
@@ -1284,7 +1326,6 @@ HOME_HTML = """
                 startVoiceRecognition();
             }
         }
-
         function startVoiceRecognition() {
             const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
             if (!SpeechRecognition) { alert("Speech recognition is not supported in this browser."); return; }
@@ -1323,7 +1364,6 @@ HOME_HTML = """
             }
             try { recognition.start(); } catch(e){}
         }
-
         function stopVoice() {
             shouldKeepListening = false;
             if (recognition) {
@@ -1332,7 +1372,6 @@ HOME_HTML = """
             isRecording = false;
             document.getElementById('mic-btn').classList.remove('active');
         }
-
         /* DYNAMIC NATURAL / HUMAN VOICE SELECTOR */
         function getBestHumanVoice() {
             const voices = window.speechSynthesis.getVoices();
@@ -1364,7 +1403,6 @@ HOME_HTML = """
             if (englishVoice) return englishVoice;
             return voices[0];
         }
-
         /* HUMAN-LIKE TEXT TO SPEECH ENGINE */
         function playResponseAudio(text, btnElement) {
             if (!('speechSynthesis' in window)) {
@@ -1402,7 +1440,6 @@ HOME_HTML = """
             };
             window.speechSynthesis.speak(activeSpeechUtterance);
         }
-
         /* Live Chat Hands-Free Mode */
         function toggleLiveMode() {
             liveModeActive = !liveModeActive;
@@ -1418,7 +1455,6 @@ HOME_HTML = """
                 if (window.speechSynthesis) window.speechSynthesis.cancel();
             }
         }
-
         function handleFileSelected(event) {
             const file = event.target.files[0];
             if (!file) return;
@@ -1465,7 +1501,6 @@ HOME_HTML = """
             document.getElementById('attachment-name').innerText = '📸 webcam-capture.jpg';
             closeCamera();
         }
-
         /* CHAT INTERFACE TYPING INDICATOR CONTROLLERS */
         function showTypingIndicator() {
             document.getElementById('welcome-view').style.display = 'none';
@@ -1487,14 +1522,12 @@ HOME_HTML = """
             chatMessages.appendChild(indicator);
             chatMessages.scrollTop = chatMessages.scrollHeight;
         }
-
         function hideTypingIndicator() {
             const indicator = document.getElementById('typing-indicator-bubble');
             if (indicator && indicator.parentNode) {
                 indicator.parentNode.removeChild(indicator);
             }
         }
-
         /* APPEND MESSAGE WITH MARKDOWN PARSER & DOM BINDINGS */
         function appendMessage(content, sender) {
             hideTypingIndicator();
@@ -1585,7 +1618,6 @@ HOME_HTML = """
 </body>
 </html>
 """
-
 # ========================================================
 # FLASK API ENDPOINTS
 # ========================================================
@@ -1601,7 +1633,6 @@ def dashboard():
         f"let currentUserName = '{current_user_name}';"
     )
     return dynamic_html
-
 @app.route("/api/chat", methods=["POST"])
 def api_chat():
     data = request.get_json() or {}
@@ -1640,7 +1671,6 @@ def api_chat():
         return jsonify({"status": "success", "response": last_message})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)})
-
 if __name__ == "__main__":
     bg_thread = threading.Thread(target=run_autonomous_background_engine, daemon=True)
     bg_thread.start()
