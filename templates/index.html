@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0B0E14">
+    <title>Zola | AI Assistant</title>
+    <link rel="icon" type="image/svg+xml" href="/static/zola-logo.svg">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Zola">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/zola.css?v={{ v }}">
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" defer></script>
+    <script src="/static/hud.js?v={{ v }}" defer></script>
+    <script src="/static/zola.js?v={{ v }}" defer></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+        <linearGradient id="zolaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#00C6FF"/>
+            <stop offset="100%" stop-color="#0052D4"/>
+        </linearGradient>
+    </defs>
+    <symbol id="zola-logo" viewBox="0 0 100 100">
+        <rect x="19" y="32" width="10" height="24" rx="5" fill="url(#zolaGrad)"/>
+        <rect x="71" y="32" width="10" height="24" rx="5" fill="url(#zolaGrad)"/>
+        <rect x="48.5" y="10" width="3" height="11" rx="1.5" fill="url(#zolaGrad)"/>
+        <circle cx="50" cy="8" r="5.5" fill="url(#zolaGrad)"/>
+        <path d="M 25,44 C 25,26 36,18 50,18 C 64,18 75,26 75,44 C 75,60 64,68 50,68 C 45,68 41,71 37,76 C 38.5,70 41,67 41,65 C 31,63 25,55 25,44 Z" fill="url(#zolaGrad)"/>
+        <ellipse cx="50" cy="43" rx="20" ry="15" fill="#FFFFFF"/>
+        <ellipse cx="50" cy="43" rx="17.5" ry="12.8" fill="#0B0E14"/>
+        <path d="M 39,43 C 39,37 45,37 45,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+        <path d="M 55,43 C 55,37 61,37 61,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+        <path d="M 45,49 Q 50,53 55,49" stroke="#00C6FF" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="m22 6-10 7L2 6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M1 1l22 22M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V4a3 3 0 0 0-5.9-.6"/><path d="M17 16.9A7 7 0 0 1 5 12v-2m14 0v2c0 .8-.1 1.5-.4 2.2M12 19v4M8 23h8"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></symbol>
+</svg>
+
+<!-- SPLASH -->
+<div id="splash" class="screen active">
+    <div class="splash-inner">
+        <svg class="splash-logo"><use href="#zola-logo"/></svg>
+        <div class="splash-title">Zola</div>
+        <div class="splash-subtitle">AI-Powered Assistant</div>
+    </div>
+</div>
+
+<!-- SIGN IN -->
+<section id="auth-screen" class="screen" aria-labelledby="auth-title">
+    <div class="auth-card">
+        <svg class="auth-logo"><use href="#zola-logo"/></svg>
+        <h1 id="auth-title">Meet Zola</h1>
+        <p class="auth-sub">Your AI assistant for Gmail, Calendar and Drive.</p>
+        <div class="auth-error" id="auth-error" role="alert" hidden></div>
+        <a href="/login" class="google-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.26v3.15C3.25 21.3 7.31 24 12 24z"/>
+                <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.26C.46 8.17 0 10.02 0 12s.46 3.83 1.26 5.42l4.02-3.15z"/>
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.25 2.7 1.26 6.58l4.02 3.15c.95-2.83 3.6-4.98 6.72-4.98z"/>
+            </svg>
+            Continue with Google
+        </a>
+        <ul class="auth-perks">
+            <li><svg class="ic"><use href="#i-mail"/></svg>Reads and drafts email, and only sends when you confirm</li>
+            <li><svg class="ic"><use href="#i-calendar"/></svg>Schedules meetings with Google Meet links</li>
+            <li><svg class="ic"><use href="#i-folder"/></svg>Finds, reads and saves files in your Drive</li>
+            <li><svg class="ic"><use href="#i-clock"/></svg>Reminds you before things happen</li>
+        </ul>
+        <p class="auth-fine">You can remove Zola's access anytime in your
+            <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google account settings</a>.</p>
+    </div>
+</section>
+
+<!-- APP -->
+<div id="app-screen" class="screen">
+    <aside class="sidebar" id="sidebar" aria-label="Chats">
+        <div class="brand">
+            <svg class="brand-logo"><use href="#zola-logo"/></svg>
+            <span class="brand-title">Zola</span>
+            <button class="icon-btn only-mobile" id="close-sidebar" aria-label="Close menu"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <button class="new-chat-btn" id="new-chat-btn"><svg class="ic"><use href="#i-plus"/></svg>New chat</button>
+        <div class="sidebar-label">Recent</div>
+        <nav class="chat-list" id="chat-list"></nav>
+        <div class="sidebar-footer">
+            <div class="avatar-user" id="user-avatar" aria-hidden="true"></div>
+            <div class="user-meta">
+                <div class="user-name" id="user-name"></div>
+                <div class="user-email" id="user-email"></div>
+            </div>
+            <button class="icon-btn" id="settings-btn" aria-label="Settings" title="Settings"><svg class="ic"><use href="#i-gear"/></svg></button>
+            <a class="icon-btn" href="/logout" aria-label="Log out" title="Log out"><svg class="ic"><use href="#i-logout"/></svg></a>
+        </div>
+    </aside>
+    <div class="backdrop" id="backdrop" hidden></div>
+
+    <main class="chat-main" id="chat-main">
+        <header class="chat-header">
+            <button class="icon-btn only-mobile" id="open-sidebar" aria-label="Open menu"><svg class="ic"><use href="#i-menu"/></svg></button>
+            <div class="chat-title" id="chat-title">New chat</div>
+            <div class="header-actions">
+                <button class="live-toggle" id="live-toggle" aria-pressed="false" title="Talk hands-free: Zola listens, replies out loud, then listens again">
+                    <span class="live-dot"></span><span class="live-label">Live voice</span>
+                </button>
+                <div class="notif-wrap">
+                    <button class="icon-btn" id="notif-btn" aria-label="Notifications" aria-expanded="false">
+                        <svg class="ic"><use href="#i-bell"/></svg>
+                        <span class="badge" id="notif-badge" hidden>0</span>
+                    </button>
+                    <div class="notif-panel" id="notif-panel" hidden>
+                        <div class="notif-head">
+                            <span>Notifications</span>
+                            <button class="link-btn" id="notif-clear">Mark all read</button>
+                        </div>
+                        <div class="notif-list" id="notif-list"></div>
+                        <button class="link-btn notif-enable" id="notif-settings">Alert settings</button>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <section class="welcome" id="welcome">
+            <div class="welcome-icon"><svg><use href="#zola-logo"/></svg></div>
+            <div class="nudge" id="push-nudge" hidden>
+                <span class="card-icon"><svg class="ic"><use href="#i-bell"/></svg></span>
+                <span class="nudge-text"><strong>Get alerts even when Zola is closed</strong><small id="push-nudge-sub">Turn on notifications for this device.</small></span>
+                <button class="btn-primary" id="push-nudge-on">Turn on</button>
+                <button class="chip-x" id="push-nudge-x" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></button>
+            </div>
+            <h1 class="welcome-title"><span id="greeting">Hello</span>, <span class="grad" id="welcome-name">there</span>.<br>What can I take off your plate?</h1>
+            <div class="cards">
+                <button class="card" data-mode="send" data-prompt="What's on my calendar today, and do I have any reminders coming up?">
+                    <span class="card-icon"><svg class="ic"><use href="#i-sun"/></svg></span>
+                    <span class="card-text"><strong>Plan my day</strong><small>Today's meetings and reminders</small></span>
+                </button>
+                <button class="card" data-mode="send" data-prompt="Summarise my unread emails from the last 24 hours and tell me which ones need a reply.">
+                    <span class="card-icon"><svg class="ic"><use href="#i-mail"/></svg></span>
+                    <span class="card-text"><strong>Catch up on email</strong><small>Unread mail, summarised</small></span>
+                </button>
+                <button class="card" data-mode="fill" data-prompt="Schedule a 30-minute Google Meet with ">
+                    <span class="card-icon"><svg class="ic"><use href="#i-calendar"/></svg></span>
+                    <span class="card-text"><strong>Schedule a meeting</strong><small>Calendar invite + Meet link</small></span>
+                </button>
+                <button class="card" data-mode="fill" data-prompt="Find the file in my Drive about ">
+                    <span class="card-icon"><svg class="ic"><use href="#i-folder"/></svg></span>
+                    <span class="card-text"><strong>Find a file</strong><small>Search, read and summarise Drive</small></span>
+                </button>
+                <button class="card" data-mode="fill" data-prompt="Remind me to ">
+                    <span class="card-icon"><svg class="ic"><use href="#i-clock"/></svg></span>
+                    <span class="card-text"><strong>Set a reminder</strong><small>Get alerted before it's due</small></span>
+                </button>
+                <button class="card" data-mode="fill" data-prompt="Draft an email to ">
+                    <span class="card-icon"><svg class="ic"><use href="#i-pen"/></svg></span>
+                    <span class="card-text"><strong>Write an email</strong><small>You approve before it sends</small></span>
+                </button>
+            </div>
+        </section>
+
+        <section class="messages" id="messages" aria-live="polite" hidden></section>
+
+        <footer class="composer-wrap">
+            <div class="attachment-chip" id="attachment-chip" hidden>
+                <svg class="ic"><use href="#i-clip"/></svg><span id="attachment-name"></span>
+                <button class="chip-x" id="attachment-remove" aria-label="Remove attachment"><svg class="ic"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="composer">
+                <input type="file" id="file-input" hidden>
+                <button class="icon-btn" id="attach-btn" aria-label="Attach a file" title="Attach a file"><svg class="ic"><use href="#i-clip"/></svg></button>
+                <button class="icon-btn hide-xs" id="camera-btn" aria-label="Take a photo" title="Take a photo"><svg class="ic"><use href="#i-camera"/></svg></button>
+                <textarea id="message-input" rows="1" placeholder="Ask Zola anything…" aria-label="Message Zola"></textarea>
+                <button class="icon-btn" id="mic-btn" aria-label="Dictate" title="Dictate"><svg class="ic"><use href="#i-mic"/></svg></button>
+                <button class="send-btn" id="send-btn" aria-label="Send"><svg class="ic"><use href="#i-send"/></svg></button>
+            </div>
+            <p class="composer-hint">Zola always asks before it sends an email, shares a file or invites anyone.</p>
+        </footer>
+        <div class="drop-overlay" id="drop-overlay" hidden><div>Drop a file to attach it</div></div>
+    </main>
+</div>
+
+<!-- SETTINGS -->
+<div class="modal" id="settings-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="modal-head">
+            <h2 id="settings-title">Settings</h2>
+            <button class="icon-btn" id="settings-close" aria-label="Close settings"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="tabs" role="tablist">
+            <button class="tab active" role="tab" data-tab="alerts">Alerts</button>
+            <button class="tab" role="tab" data-tab="routines">Routines</button>
+            <button class="tab" role="tab" data-tab="calls">Calls</button>
+            <button class="tab" role="tab" data-tab="voice">Voice</button>
+        </div>
+        <div class="modal-body">
+            <!-- Alerts -->
+            <div class="tab-panel" data-panel="alerts">
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-mail"/></svg>Email alerts</h3>
+                    <p class="set-help">Zola checks your inbox every few minutes, even when this page is closed, and tells you when something needs you.</p>
+                    <div class="choice-list" role="radiogroup" aria-label="Email alerts">
+                        <label class="choice"><input type="radio" name="email_alerts" value="smart">
+                            <span><strong>Smart <em class="pill">Recommended</em></strong><small>Zola reads new mail and alerts you only when it matters</small></span></label>
+                        <label class="choice"><input type="radio" name="email_alerts" value="important">
+                            <span><strong>Gmail's Important label</strong><small>Alerts for mail Gmail marks as important</small></span></label>
+                        <label class="choice"><input type="radio" name="email_alerts" value="all">
+                            <span><strong>Every new email</strong><small>Can get noisy</small></span></label>
+                        <label class="choice"><input type="radio" name="email_alerts" value="off">
+                            <span><strong>Off</strong><small>Reminders, routines and inbox watches still work</small></span></label>
+                    </div>
+                    <label class="set-label" for="alert-criteria">What counts as important to you?</label>
+                    <textarea id="alert-criteria" rows="3" maxlength="1000" placeholder="e.g. clients and investors, my bank, invoices and payments, job interviews, anything from my team"></textarea>
+                    <p class="set-hint">You can also just tell Zola in chat, like "always alert me when Paystack emails".</p>
+                </section>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-bell"/></svg>Notifications on this device</h3>
+                    <p class="set-help" id="push-status">Checking…</p>
+                    <div class="set-row">
+                        <button class="btn-primary" id="push-toggle">Turn on</button>
+                        <button class="btn-ghost" id="push-test" hidden>Send a test</button>
+                    </div>
+                    <p class="set-hint" id="push-ios-hint" hidden>On iPhone: tap <strong>Share → Add to Home Screen</strong>, open Zola from your home screen, then turn this on.</p>
+                </section>
+            </div>
+
+            <!-- Routines -->
+            <div class="tab-panel" data-panel="routines" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-clock"/></svg>Routines</h3>
+                    <p class="set-help">Things Zola does on its own at set times. Results land in their own chat and as a notification, and can also come by WhatsApp or a phone call.</p>
+                    <div class="routine-list" id="routine-list"></div>
+                    <div class="set-row" id="routine-templates"></div>
+                    <button class="btn-ghost" id="routine-new"><svg class="ic"><use href="#i-plus"/></svg>New routine</button>
+                    <form class="routine-form" id="routine-form" hidden>
+                        <label class="set-label" for="rt-title">Name</label>
+                        <input id="rt-title" maxlength="60" placeholder="Morning briefing" required>
+                        <label class="set-label" for="rt-instruction">What should Zola do?</label>
+                        <textarea id="rt-instruction" rows="3" maxlength="1500" required placeholder="Summarise today's meetings and the emails that need my reply"></textarea>
+                        <div class="form-grid">
+                            <div><label class="set-label" for="rt-time">Time</label><input type="time" id="rt-time" value="07:00" required></div>
+                            <div><span class="set-label">Days</span>
+                                <div class="day-chips" id="rt-days">
+                                    <button type="button" data-day="mon">M</button><button type="button" data-day="tue">T</button><button type="button" data-day="wed">W</button><button type="button" data-day="thu">T</button><button type="button" data-day="fri">F</button><button type="button" data-day="sat">S</button><button type="button" data-day="sun">S</button>
+                                </div>
+                            </div>
+                        </div>
+                        <span class="set-label">Also send it by</span>
+                        <div class="set-row checks">
+                            <label class="check"><input type="checkbox" id="rt-whatsapp"> WhatsApp</label>
+                            <label class="check"><input type="checkbox" id="rt-call"> Phone call (read aloud)</label>
+                        </div>
+                        <div class="set-row form-actions">
+                            <button type="button" class="btn-ghost" id="rt-cancel">Cancel</button>
+                            <button type="submit" class="btn-primary">Create routine</button>
+                        </div>
+                    </form>
+                    <p class="set-hint">Or just ask: "every weekday at 7am, brief me on my day and call me with it".</p>
+                </section>
+            </div>
+
+            <!-- Calls -->
+            <div class="tab-panel" data-panel="calls" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-phone"/></svg>Phone &amp; WhatsApp</h3>
+                    <p class="set-help">Zola can ring your phone (you can talk back) and message you on WhatsApp.</p>
+                    <p class="set-note" id="contact-unavailable" hidden></p>
+                    <label class="set-label" for="phone">Your mobile number</label>
+                    <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+234 801 234 5678">
+                    <label class="toggle-row"><input type="checkbox" id="call-urgent">
+                        <span><strong>Call me for urgent emails</strong><small>Only when something needs you within the hour, like account security or someone waiting on you</small></span></label>
+                    <label class="toggle-row"><input type="checkbox" id="whatsapp-alerts">
+                        <span><strong>Send important alerts on WhatsApp</strong><small>Important emails and reminders</small></span></label>
+                    <span class="set-label">Quiet hours (no calls, except ones you asked for)</span>
+                    <div class="set-row"><input type="time" id="quiet-start" aria-label="Quiet hours start"><span class="to">to</span><input type="time" id="quiet-end" aria-label="Quiet hours end"></div>
+                    <div class="set-row test-row">
+                        <button class="btn-ghost" id="test-call"><svg class="ic"><use href="#i-phone"/></svg>Test call</button>
+                        <button class="btn-ghost" id="test-whatsapp"><svg class="ic"><use href="#i-mail"/></svg>Test WhatsApp</button>
+                    </div>
+                    <p class="set-hint">Testing saves your number first. You can also say "call me in 20 minutes to remind me to leave".</p>
+                </section>
+            </div>
+
+            <!-- Voice -->
+            <div class="tab-panel" data-panel="voice" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-speaker"/></svg>Voice</h3>
+                    <label class="set-label" for="voice-select">Zola's voice</label>
+                    <div class="set-row">
+                        <select id="voice-select"></select>
+                        <button class="btn-ghost" id="voice-preview"><svg class="ic"><use href="#i-play"/></svg>Try it</button>
+                    </div>
+                    <label class="set-label" for="voice-rate">Speaking speed <span id="voice-rate-val"></span></label>
+                    <input type="range" id="voice-rate" min="-30" max="30" step="5">
+                    <p class="set-hint">The same voice is used in the app, in live voice and on phone calls.</p>
+                </section>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <button class="btn-ghost" id="settings-cancel">Cancel</button>
+            <button class="btn-primary" id="settings-save">Save</button>
+        </div>
+    </div>
+</div>
+
+<!-- LIVE VOICE HUD -->
+<div class="hud" id="hud" hidden data-state="standby" role="dialog" aria-label="Live voice with Zola">
+    <canvas id="hud-canvas" aria-hidden="true"></canvas>
+    <div class="hud-grid" aria-hidden="true"></div>
+    <div class="hud-corner tl">
+        <div class="hud-brand">ZOLA <span>// LIVE</span></div>
+        <div class="hud-clock" id="hud-clock">--:--:--</div>
+        <div class="hud-small" id="hud-date"></div>
+    </div>
+    <div class="hud-corner tr">
+        <div class="hud-small">SYSTEMS</div>
+        <div id="hud-systems"></div>
+    </div>
+    <div class="hud-corner bl">
+        <div class="hud-small">SESSION</div>
+        <div class="hud-value" id="hud-session">00:00</div>
+        <div class="hud-small">VOICE · <span id="hud-voice"></span></div>
+    </div>
+    <div class="hud-corner br">
+        <div class="hud-small">SIGNAL</div>
+        <div class="hud-meter"><span id="hud-meter"></span></div>
+    </div>
+    <button class="hud-core" id="hud-core" aria-label="Tap to talk, or to interrupt Zola"></button>
+    <div class="hud-bottom">
+        <div class="hud-status"><span class="hud-bracket">[</span><span id="hud-state">STANDBY</span><span class="hud-bracket">]</span></div>
+        <div class="hud-captions">
+            <p class="hud-you" id="hud-you"></p>
+            <p class="hud-zola" id="hud-zola"></p>
+        </div>
+        <div class="hud-controls">
+            <button class="hud-btn" id="hud-mute" aria-pressed="false" aria-label="Mute microphone"><svg class="ic"><use href="#i-mic"/></svg></button>
+            <button class="hud-btn end" id="hud-end" aria-label="End live voice"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <p class="hud-hint">Tap the core to talk or to interrupt · Esc to close</p>
+    </div>
+</div>
+
+<!-- CAMERA -->
+<div class="camera-modal" id="camera-modal" hidden>
+    <video id="webcam-video" autoplay playsinline muted></video>
+    <canvas id="webcam-canvas" hidden></canvas>
+    <div class="camera-actions">
+        <button class="btn-primary" id="capture-btn">Capture</button>
+        <button class="btn-ghost" id="camera-cancel">Cancel</button>
+    </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="assertive"></div>
+</body>
+</html>

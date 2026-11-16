@@ -1,0 +1,1090 @@
+/* Zola web client */
+(() => {
+    "use strict";
+
+    const $ = (id) => document.getElementById(id);
+    const MAX_UPLOAD_MB = 10;
+    const isTouch = window.matchMedia("(pointer: coarse)").matches;
+    const state = {
+        me: null,
+        chatId: null,
+        chats: [],
+        attachment: null,
+        busy: false,
+        abort: null,
+        live: false,
+        notifs: [],
+        shownNotifIds: new Set(),
+        notifTimer: null,
+    };
+
+    // ------------------------------------------------------------ utils
+    const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const icon = (name, cls = "ic") => `<svg class="${cls}"><use href="#i-${name}"/></svg>`;
+    const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } };
+
+    function renderMarkdown(text) {
+        if (window.marked && window.DOMPurify) {
+            const html = window.marked.parse(String(text || ""), { breaks: true, gfm: true });
+            return window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+        }
+        return escapeHtml(text).replace(/\n/g, "<br>");
+    }
+
+    function relTime(ts) {
+        const s = Math.max(0, Date.now() / 1000 - ts);
+        if (s < 60) return "just now";
+        if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+        if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+        if (s < 7 * 86400) return `${Math.floor(s / 86400)} d ago`;
+        return new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+    }
+
+    function toast(title, body, kind = "info") {
+        const el = document.createElement("div");
+        el.className = "toast" + (kind === "error" ? " error" : "");
+        el.innerHTML = `<strong>${escapeHtml(title)}</strong>${escapeHtml(body)}`;
+        $("toasts").appendChild(el);
+        setTimeout(() => el.remove(), 6000);
+    }
+
+    async function api(path, { method = "GET", body, signal } = {}) {
+        const opts = { method, headers: { "X-Requested-With": "zola" }, signal, credentials: "same-origin" };
+        if (body !== undefined) {
+            opts.headers["Content-Type"] = "application/json";
+            opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(path, opts);
+        let data = {};
+        try { data = await res.json(); } catch { data = { status: "error", message: `Server error (${res.status}).` }; }
+        if (res.status === 401) {
+            showAuth(data.code === "reauth" ? "Your Google access expired. Please sign in again." : "");
+            throw new Error(data.message || "Please sign in.");
+        }
+        if (data.status === "error") throw new Error(data.message || "Something went wrong.");
+        return data;
+    }
+
+    function showScreen(id) {
+        document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("active", s.id === id));
+    }
+
+    // ------------------------------------------------------------ boot
+    async function boot() {
+        const params = new URLSearchParams(location.search);
+        const authError = params.get("auth_error");
+        if (authError) history.replaceState(null, "", "/");
+
+        const started = Date.now();
+        let me = { authenticated: false };
+        try { me = await (await fetch("/api/me", { credentials: "same-origin" })).json(); } catch { /* offline */ }
+        await new Promise((r) => setTimeout(r, Math.max(0, 600 - (Date.now() - started))));
+
+        if (!me.authenticated) {
+            const messages = {
+                denied: "Sign-in was cancelled. Zola needs access to your Google account to work.",
+                expired: "That sign-in link expired. Please try again.",
+                failed: "Google sign-in didn't complete. Please try again.",
+                not_allowed: "This Google account isn't on Zola's access list.",
+            };
+            showAuth(authError ? messages[authError] || messages.failed : "");
+            return;
+        }
+        state.me = me;
+        showApp();
+        const openId = params.get("chat");
+        if (openId && /^c[a-f0-9]{8,32}$/.test(openId)) {
+            history.replaceState(null, "", "/");
+            openChat(openId);
+        }
+    }
+
+    function showAuth(message) {
+        stopEverything();
+        const el = $("auth-error");
+        el.hidden = !message;
+        el.textContent = message || "";
+        showScreen("auth-screen");
+    }
+
+    function showApp() {
+        const me = state.me;
+        $("user-name").textContent = me.name;
+        $("user-email").textContent = me.email;
+        const av = $("user-avatar");
+        av.textContent = (me.first_name || "?").charAt(0).toUpperCase();
+        if (me.picture) {
+            const img = new Image();
+            img.alt = "";
+            img.referrerPolicy = "no-referrer";
+            img.onload = () => { av.textContent = ""; av.appendChild(img); };
+            img.src = me.picture;
+        }
+        $("welcome-name").textContent = me.first_name || "there";
+        const h = new Date().getHours();
+        $("greeting").textContent = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+        showScreen("app-screen");
+        loadChats();
+        pollNotifications();
+        state.notifTimer = setInterval(pollNotifications, 30000);
+        if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+        maybeShowPushNudge();
+        if (!isTouch) $("message-input").focus();
+    }
+
+    // ------------------------------------------------------------ chats sidebar
+    async function loadChats() {
+        try {
+            const data = await api("/api/chats");
+            state.chats = data.chats || [];
+        } catch { state.chats = []; }
+        renderChatList();
+    }
+
+    function renderChatList() {
+        const list = $("chat-list");
+        if (!state.chats.length) {
+            list.innerHTML = `<div class="chat-empty">Your conversations will show up here.</div>`;
+            return;
+        }
+        list.innerHTML = state.chats.map((c) => `
+            <div class="chat-item${c.id === state.chatId ? " active" : ""}" data-id="${escapeHtml(c.id)}">
+                <button class="chat-open" data-open="${escapeHtml(c.id)}">
+                    <span class="t">${escapeHtml(c.title)}</span><span class="d">${relTime(c.updated_at)}</span>
+                </button>
+                <button class="chat-del" data-del="${escapeHtml(c.id)}" aria-label="Delete chat">${icon("trash")}</button>
+            </div>`).join("");
+    }
+
+    function upsertChat(chat) {
+        state.chats = [chat, ...state.chats.filter((c) => c.id !== chat.id)];
+        renderChatList();
+    }
+
+    function newChat() {
+        if (state.busy) cancelWaiting();
+        state.chatId = null;
+        $("messages").innerHTML = "";
+        $("messages").hidden = true;
+        $("welcome").hidden = false;
+        $("chat-title").textContent = "New chat";
+        renderChatList();
+        closeSidebar();
+        if (!isTouch) $("message-input").focus();
+    }
+
+    async function openChat(id) {
+        if (state.busy) cancelWaiting();
+        state.chatId = id;
+        renderChatList();
+        closeSidebar();
+        const msgs = $("messages");
+        msgs.innerHTML = "";
+        showMessages();
+        const loading = addTyping("Loading");
+        try {
+            const data = await api(`/api/chats/${encodeURIComponent(id)}`);
+            loading.remove();
+            $("chat-title").textContent = data.chat.title;
+            data.messages.forEach((m) => {
+                if (m.role === "user") addUserMessage(m.content, m.attachments || [], false);
+                else addZolaMessage(m.content, { animate: false });
+            });
+            (data.actions || []).forEach(addActionCard);
+            scrollDown();
+        } catch (e) {
+            loading.remove();
+            addZolaMessage(`Couldn't open this chat: ${e.message}`, { kind: "error" });
+        }
+    }
+
+    async function deleteChat(id) {
+        const chat = state.chats.find((c) => c.id === id);
+        if (!confirm(`Delete "${chat ? chat.title : "this chat"}"? This can't be undone.`)) return;
+        try {
+            await api(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
+            state.chats = state.chats.filter((c) => c.id !== id);
+            if (state.chatId === id) newChat(); else renderChatList();
+        } catch (e) { toast("Couldn't delete", e.message, "error"); }
+    }
+
+    function openSidebar() { $("sidebar").classList.add("open"); $("backdrop").hidden = false; }
+    function closeSidebar() { $("sidebar").classList.remove("open"); $("backdrop").hidden = true; }
+
+    // ------------------------------------------------------------ messages
+    function showMessages() { $("welcome").hidden = true; $("messages").hidden = false; }
+    function scrollDown() { const m = $("messages"); m.scrollTop = m.scrollHeight; }
+
+    function addUserMessage(text, files, animate = true) {
+        showMessages();
+        const el = document.createElement("div");
+        el.className = "msg user";
+        if (!animate) el.style.animation = "none";
+        const pills = files.length ? `<div class="bubble-files">${files.map((f) => `<span class="file-pill">📎 ${escapeHtml(f)}</span>`).join("")}</div>` : "";
+        el.innerHTML = `<div class="bubble">${escapeHtml(text)}${pills}</div>`;
+        $("messages").appendChild(el);
+        scrollDown();
+    }
+
+    function addZolaMessage(text, { kind = "", animate = true } = {}) {
+        showMessages();
+        const isNote = /^\(.*\)$/s.test(text.trim());
+        const el = document.createElement("div");
+        el.className = `msg zola${isNote ? " note" : ""}${kind ? " " + kind : ""}`;
+        if (!animate) el.style.animation = "none";
+        el.innerHTML = `<div class="avatar"><svg><use href="#zola-logo"/></svg></div><div class="bubble"></div>`;
+        const bubble = el.querySelector(".bubble");
+        bubble.innerHTML = isNote ? escapeHtml(text.trim().slice(1, -1)) : renderMarkdown(text);
+        bubble.querySelectorAll("a[href]").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+        if (!isNote && kind !== "error") {
+            const tools = document.createElement("div");
+            tools.className = "msg-tools";
+            tools.innerHTML = `<button data-act="copy">${icon("copy")}Copy</button><button data-act="speak">${icon("speaker")}<span>Listen</span></button>`;
+            tools.querySelector('[data-act="copy"]').addEventListener("click", async (ev) => {
+                try { await navigator.clipboard.writeText(text); ev.currentTarget.lastChild.textContent = "Copied"; } catch { /* ignore */ }
+            });
+            const speakBtn = tools.querySelector('[data-act="speak"]');
+            speakBtn.addEventListener("click", () => speak(text, speakBtn));
+            bubble.appendChild(tools);
+        }
+        $("messages").appendChild(el);
+        scrollDown();
+        return el;
+    }
+
+    function addTyping(label = "Zola is thinking") {
+        showMessages();
+        const el = document.createElement("div");
+        el.className = "msg zola";
+        el.innerHTML = `<div class="avatar"><svg><use href="#zola-logo"/></svg></div><div class="bubble typing">${escapeHtml(label)}<span class="typing-dots"><span></span><span></span><span></span></span></div>`;
+        $("messages").appendChild(el);
+        scrollDown();
+        return el;
+    }
+
+    // ------------------------------------------------------------ confirmation cards
+    const ACTION_LABELS = {
+        send_email: { title: "Email ready to send", icon: "mail", button: "Send email" },
+        share_file: { title: "Ready to share", icon: "folder", button: "Share" },
+        calendar_invite: { title: "Invitations ready", icon: "calendar", button: "Send invites" },
+    };
+
+    function addActionCard(action) {
+        const meta = ACTION_LABELS[action.kind] || { title: "Waiting for your OK", icon: "check", button: "Confirm" };
+        const el = document.createElement("div");
+        el.className = "action-card";
+        const pairs = Array.isArray(action.details) ? action.details : Object.entries(action.details || {});
+        const rows = pairs.map(([k, v]) =>
+            `<dt>${escapeHtml(k)}</dt><dd class="${k === "Message" ? "body" : ""}">${escapeHtml(v)}</dd>`).join("");
+        el.innerHTML = `
+            <div class="action-head">${icon(meta.icon)}${escapeHtml(meta.title)}</div>
+            <dl class="action-details">${rows}</dl>
+            <div class="action-buttons">
+                <button class="btn-primary" data-d="confirm">${escapeHtml(meta.button)}</button>
+                <button class="btn-ghost" data-d="cancel">Cancel</button>
+            </div>`;
+        el.querySelectorAll("[data-d]").forEach((btn) => btn.addEventListener("click", async () => {
+            const decision = btn.dataset.d;
+            el.querySelectorAll("button").forEach((b) => (b.disabled = true));
+            btn.textContent = decision === "confirm" ? "Working…" : "Cancelling…";
+            try {
+                const res = await api(`/api/actions/${encodeURIComponent(action.id)}`, { method: "POST", body: { decision } });
+                setActionStatus(el, res.status, res.message);
+            } catch (e) {
+                setActionStatus(el, "failed", e.message);
+            }
+        }));
+        $("messages").appendChild(el);
+        scrollDown();
+    }
+
+    function setActionStatus(card, status, message) {
+        const box = card.querySelector(".action-buttons");
+        const sym = status === "done" ? icon("check") : status === "failed" ? icon("x") : "";
+        box.outerHTML = `<div class="action-status ${escapeHtml(status)}">${sym}${escapeHtml(message)}</div>`;
+    }
+
+    // ------------------------------------------------------------ sending
+    function setBusy(busy) {
+        state.busy = busy;
+        const btn = $("send-btn");
+        btn.classList.toggle("stop", busy);
+        btn.setAttribute("aria-label", busy ? "Stop waiting" : "Send");
+        btn.innerHTML = icon(busy ? "stop" : "send");
+    }
+
+    function cancelWaiting() {
+        if (state.abort) state.abort.abort();
+    }
+
+    async function send(textOverride) {
+        if (state.busy) return;
+        const input = $("message-input");
+        const text = (textOverride ?? input.value).trim();
+        const attachment = state.attachment;
+        if (!text && !attachment) return;
+
+        stopListening();
+        addUserMessage(text, attachment ? [attachment.name] : []);
+        input.value = "";
+        autosize();
+        clearAttachment();
+
+        const typing = addTyping();
+        setBusy(true);
+        hudState("thinking");
+        if (state.live && hud()) { hud().setYou(text); hud().setZola(""); }
+        state.abort = new AbortController();
+        try {
+            const data = await api("/api/chat", {
+                method: "POST",
+                signal: state.abort.signal,
+                body: { message: text, chat_id: state.chatId, attachment, timezone: tz() },
+            });
+            typing.remove();
+            const firstMessage = state.chatId !== data.chat_id;
+            state.chatId = data.chat_id;
+            upsertChat(data.chat);
+            if (firstMessage) $("chat-title").textContent = data.chat.title;
+            addZolaMessage(data.response);
+            (data.actions || []).forEach(addActionCard);
+            if (state.live) {
+                hud()?.setZola(plainForSpeech(data.response));
+                speak(data.response);
+            }
+        } catch (e) {
+            typing.remove();
+            if (e.name === "AbortError") {
+                addZolaMessage("(Stopped waiting. If Zola was halfway through something, the result will appear when you reopen this chat.)");
+            } else {
+                addZolaMessage(e.message, { kind: "error" });
+                if (state.live) { hudState("error"); hud()?.setZola(e.message); speak("Sorry, something went wrong."); }
+            }
+        } finally {
+            state.abort = null;
+            setBusy(false);
+        }
+    }
+
+    function autosize() {
+        const t = $("message-input");
+        t.style.height = "auto";
+        t.style.height = Math.min(t.scrollHeight, 180) + "px";
+    }
+
+    // ------------------------------------------------------------ attachments
+    function setAttachment(file) {
+        if (!file) return;
+        if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+            toast("File too big", `The limit is ${MAX_UPLOAD_MB} MB.`, "error");
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            state.attachment = { name: file.name || "file", type: file.type || "application/octet-stream", base64: String(e.target.result).split(",")[1] };
+            $("attachment-name").textContent = state.attachment.name;
+            $("attachment-chip").hidden = false;
+            if (!isTouch) $("message-input").focus();
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function clearAttachment() {
+        state.attachment = null;
+        $("attachment-chip").hidden = true;
+        $("file-input").value = "";
+    }
+
+    let videoStream = null;
+    async function openCamera() {
+        $("camera-modal").hidden = false;
+        try {
+            videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            $("webcam-video").srcObject = videoStream;
+        } catch (err) {
+            toast("Camera unavailable", err.message, "error");
+            closeCamera();
+        }
+    }
+    function closeCamera() {
+        $("camera-modal").hidden = true;
+        if (videoStream) { videoStream.getTracks().forEach((t) => t.stop()); videoStream = null; }
+    }
+    function capturePhoto() {
+        const video = $("webcam-video"), canvas = $("webcam-canvas");
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        state.attachment = { name: "camera-photo.jpg", type: "image/jpeg", base64: canvas.toDataURL("image/jpeg", 0.85).split(",")[1] };
+        $("attachment-name").textContent = "camera-photo.jpg";
+        $("attachment-chip").hidden = false;
+        closeCamera();
+    }
+
+    // ------------------------------------------------------------ voice in
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null, listening = false, keepListening = false, baseText = "", silenceTimer = null;
+
+    function startListening() {
+        if (!SR) { toast("Voice not supported", "Try Chrome or Edge for voice input.", "error"); return false; }
+        if (!recognition) {
+            recognition = new SR();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.lang = navigator.language || "en-US";
+            recognition.onstart = () => { listening = true; $("mic-btn").classList.add("recording"); hudState("listening"); };
+            recognition.onresult = (e) => {
+                let transcript = "";
+                for (let i = 0; i < e.results.length; i++) transcript += e.results[i][0].transcript;
+                $("message-input").value = (baseText ? baseText + " " : "") + transcript.trim();
+                autosize();
+                if (state.live && hud()) { hud().setYou(transcript.trim()); hud().bump(); }
+                if (state.live) {
+                    clearTimeout(silenceTimer);
+                    silenceTimer = setTimeout(() => { if ($("message-input").value.trim()) send(); }, 1600);
+                }
+            };
+            recognition.onerror = (e) => {
+                if (e.error === "not-allowed") { keepListening = false; toast("Microphone blocked", "Allow microphone access in your browser to talk to Zola.", "error"); }
+            };
+            recognition.onend = () => {
+                if (keepListening) { try { recognition.start(); } catch { /* already started */ } }
+                else { listening = false; $("mic-btn").classList.remove("recording"); }
+            };
+        }
+        baseText = $("message-input").value.trim();
+        keepListening = true;
+        hudState("listening");
+        try { recognition.start(); } catch { /* already running */ }
+        return true;
+    }
+
+    function stopListening() {
+        keepListening = false;
+        clearTimeout(silenceTimer);
+        if (recognition && listening) { try { recognition.stop(); } catch { /* ignore */ } }
+        listening = false;
+        $("mic-btn").classList.remove("recording");
+    }
+
+    const hud = () => window.ZolaHUD;
+    const hudState = (s) => { if (state.live && hud()) hud().setState(s); };
+
+    function voiceLabel() {
+        const opt = $("voice-select").selectedOptions?.[0];
+        const v = state.me?.settings?.voice || "";
+        return opt?.textContent?.split("·")[0].trim() || (v.match(/-([A-Z][a-z]+)(?:Multilingual)?Neural/) || [])[1] || "Zola";
+    }
+
+    function toggleLive() {
+        state.live = !state.live;
+        const btn = $("live-toggle");
+        btn.classList.toggle("on", state.live);
+        btn.setAttribute("aria-pressed", String(state.live));
+        if (state.live) {
+            unlockAudio();
+            const s = state.me?.settings || {};
+            hud()?.open({
+                player,
+                voice: voiceLabel(),
+                systems: [["GMAIL", true], ["CALENDAR", true], ["DRIVE", true],
+                    ["ALERTS", s.email_alerts !== "off"], ["PUSH", Boolean(state.pushOn)], ["PHONE", Boolean(s.phone)]],
+            });
+            if (!startListening()) {
+                state.live = false;
+                btn.classList.remove("on");
+                hud()?.close();
+            }
+        } else {
+            stopListening();
+            stopSpeaking();
+            hud()?.close();
+        }
+    }
+
+    function hudCoreTap() {
+        if (!state.live) return;
+        const s = hud()?.getState();
+        if (s === "speaking") { stopSpeaking(); startListening(); }
+        else if (s === "muted" || s === "standby" || s === "error") startListening();
+    }
+
+    function hudMute() {
+        if (!state.live) return;
+        if (hud()?.getState() === "muted") startListening();
+        else { stopListening(); stopSpeaking(); hudState("muted"); }
+    }
+
+    // ------------------------------------------------------------ voice out
+    // Natural AI voice from the server, fetched sentence by sentence so it starts quickly.
+    // If the server voice isn't available, the browser's built-in voice takes over.
+    const player = new Audio();
+    player.preload = "auto";
+    const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+    let audioUnlocked = false;
+    let speech = null;
+    let speechSeq = 0;
+    let warnedFallback = false;
+
+    function unlockAudio() {
+        // iPhones only allow audio after a tap: prime the player on the first one
+        if (audioUnlocked) return;
+        audioUnlocked = true;
+        player.src = SILENT_WAV;
+        player.play().catch(() => {});
+    }
+
+    function plainForSpeech(text) {
+        return String(text || "")
+            .replace(/```[\s\S]*?```/g, " ")
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+            .replace(/https?:\/\/\S+/g, "")
+            .replace(/<[^>]*>/g, "")
+            .replace(/^\s*[-*+•]\s+/gm, "")
+            .replace(/^\s*\d+[.)]\s+/gm, "")
+            .replace(/[*_#`~>|]/g, "")
+            .replace(/([^\s.!?:;,])\n/g, "$1.\n")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    function chunkSpeech(text) {
+        // a short first chunk so Zola starts talking fast, bigger ones after
+        const sentences = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
+        const chunks = [];
+        let cur = "";
+        for (const s of sentences) {
+            const limit = chunks.length === 0 ? 180 : 480;
+            if (cur && (cur + s).length > limit) { chunks.push(cur.trim()); cur = ""; }
+            cur += s;
+        }
+        if (cur.trim()) chunks.push(cur.trim());
+        return chunks.slice(0, 15);
+    }
+
+    async function fetchSpeech(text, opts) {
+        const res = await fetch("/api/tts", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "zola" },
+            body: JSON.stringify({ text, voice: opts.voice, rate: opts.rate }),
+        });
+        if (!res.ok) throw new Error(`voice ${res.status}`);
+        return URL.createObjectURL(await res.blob());
+    }
+
+    function playUrl(url, id) {
+        return new Promise((resolve, reject) => {
+            const done = () => { player.onended = player.onerror = player.onpause = null; };
+            player.onended = () => { done(); resolve(); };
+            player.onerror = () => { done(); reject(new Error("playback failed")); };
+            player.onpause = () => { if (id !== speechSeq) { done(); resolve(); } };
+            player.src = url;
+            player.play().catch((e) => { done(); reject(e); });
+        });
+    }
+
+    function setSpeakBtn(btn, on) {
+        const label = btn && btn.querySelector("span");
+        if (label) label.textContent = on ? "Stop" : "Listen";
+    }
+
+    function stopSpeaking() {
+        speechSeq++;
+        if (speech) setSpeakBtn(speech.btn, false);
+        speech = null;
+        try { player.pause(); } catch { /* ignore */ }
+        if ("speechSynthesis" in window) speechSynthesis.cancel();
+    }
+
+    function finishSpeaking() {
+        if (speech) setSpeakBtn(speech.btn, false);
+        speech = null;
+        if (state.live && !state.busy) startListening();
+    }
+
+    async function speak(text, btn, opts = {}) {
+        const togglingOff = btn && speech && speech.btn === btn;
+        stopSpeaking();
+        if (togglingOff) return;
+        const clean = plainForSpeech(text);
+        if (!clean) return;
+        if (state.live) stopListening(); // don't let Zola hear herself
+        const id = ++speechSeq;
+        speech = { id, btn };
+        setSpeakBtn(btn, true);
+
+        const chunks = chunkSpeech(clean);
+        const pending = [];
+        const get = (i) => (pending[i] = pending[i] || fetchSpeech(chunks[i], opts));
+        let i = 0;
+        try {
+            for (; i < chunks.length; i++) {
+                const url = await get(i);
+                if (id !== speechSeq) return;
+                if (i + 1 < chunks.length) get(i + 1).catch(() => {}); // fetch the next bit while this plays
+                hudState("speaking");
+                try { await playUrl(url, id); } finally { URL.revokeObjectURL(url); }
+                if (id !== speechSeq) return;
+            }
+        } catch (e) {
+            if (id !== speechSeq) return;
+            if (!warnedFallback) {
+                warnedFallback = true;
+                toast("Using the basic voice", "The AI voice isn't reachable right now, so Zola is using your browser's voice.");
+            }
+            hudState("speaking");
+            await browserSpeak(chunks.slice(i).join(" "));
+            if (id !== speechSeq) return;
+        }
+        finishSpeaking();
+    }
+
+    function bestVoice() {
+        const voices = speechSynthesis.getVoices();
+        if (!voices.length) return null;
+        const preferred = ["Google UK English Female", "Google US English", "Microsoft Jenny Online (Natural)", "Microsoft Aria Online (Natural)", "Samantha", "Karen", "Daniel"];
+        for (const n of preferred) { const v = voices.find((x) => x.name.includes(n)); if (v) return v; }
+        return voices.find((v) => v.lang.startsWith("en") && /Natural|Neural|Google/.test(v.name))
+            || voices.find((v) => v.lang.startsWith("en")) || voices[0];
+    }
+
+    function browserSpeak(text) {
+        return new Promise((resolve) => {
+            if (!("speechSynthesis" in window) || !text) return resolve();
+            const u = new SpeechSynthesisUtterance(text);
+            const v = bestVoice();
+            if (v) u.voice = v;
+            u.onend = u.onerror = () => resolve();
+            speechSynthesis.speak(u);
+        });
+    }
+
+    function stopEverything() {
+        stopListening();
+        stopSpeaking();
+        clearInterval(state.notifTimer);
+    }
+
+    // ------------------------------------------------------------ settings
+    function showTab(name) {
+        document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+        document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
+        if (name === "routines") loadRoutines();
+    }
+
+    async function openSettings(tab = "alerts") {
+        toggleNotifPanel(false);
+        closeSidebar();
+        let data;
+        try { data = await api("/api/settings"); } catch (e) { toast("Couldn't load settings", e.message, "error"); return; }
+        const s = data.settings;
+        document.querySelectorAll('input[name="email_alerts"]').forEach((r) => { r.checked = r.value === s.email_alerts; });
+        $("alert-criteria").value = s.alert_criteria || "";
+        $("voice-select").innerHTML = data.voices.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`).join("");
+        $("voice-select").value = s.voice;
+        if (!$("voice-select").value && data.voices.length) $("voice-select").value = data.voices[0].id;
+        $("voice-rate").value = s.voice_rate || 0;
+        showRate();
+        $("phone").value = s.phone || "";
+        $("call-urgent").checked = Boolean(s.call_urgent);
+        $("whatsapp-alerts").checked = Boolean(s.whatsapp_alerts);
+        $("quiet-start").value = s.quiet_start || "";
+        $("quiet-end").value = s.quiet_end || "";
+        const caps = data.capabilities || {};
+        const missing = [!caps.calls && "phone calls (Twilio)", !caps.whatsapp && "WhatsApp"].filter(Boolean);
+        $("contact-unavailable").hidden = !missing.length;
+        $("contact-unavailable").textContent = missing.length
+            ? `Not set up on the server yet: ${missing.join(" and ")}. Add the keys in Render's Environment settings (see the README), then redeploy.` : "";
+        $("call-urgent").disabled = $("test-call").disabled = !caps.calls;
+        $("whatsapp-alerts").disabled = $("test-whatsapp").disabled = !caps.whatsapp;
+        $("routine-form").hidden = true;
+        $("settings-modal").hidden = false;
+        showTab(typeof tab === "string" ? tab : "alerts");
+        refreshPushStatus();
+        $("settings-close").focus();
+    }
+
+    function showRate() {
+        const v = Number($("voice-rate").value);
+        $("voice-rate-val").textContent = v === 0 ? "· normal" : `· ${v > 0 ? "+" : ""}${v}%`;
+    }
+
+    function closeSettings() {
+        $("settings-modal").hidden = true;
+        stopSpeaking();
+    }
+
+    async function saveSettings(silent = false) {
+        const btn = $("settings-save");
+        btn.disabled = true;
+        try {
+            const data = await api("/api/settings", {
+                method: "POST",
+                body: {
+                    email_alerts: document.querySelector('input[name="email_alerts"]:checked')?.value,
+                    alert_criteria: $("alert-criteria").value,
+                    voice: $("voice-select").value,
+                    voice_rate: Number($("voice-rate").value),
+                    phone: $("phone").value.trim(),
+                    call_urgent: $("call-urgent").checked,
+                    whatsapp_alerts: $("whatsapp-alerts").checked,
+                    quiet_start: $("quiet-start").value,
+                    quiet_end: $("quiet-end").value,
+                },
+            });
+            state.me.settings = data.settings;
+            $("phone").value = data.settings.phone || "";
+            if (silent !== true) { closeSettings(); toast("Saved", "Your settings are updated."); }
+            return true;
+        } catch (e) {
+            toast("Couldn't save", e.message, "error");
+            return false;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function testContact(channel) {
+        if (!(await saveSettings(true))) return;
+        try {
+            const r = await api("/api/contact/test", { method: "POST", body: { channel } });
+            toast(channel === "call" ? "Calling you" : "Message sent", r.message);
+        } catch (e) {
+            toast(channel === "call" ? "Call didn't go through" : "WhatsApp didn't send", e.message, "error");
+        }
+    }
+
+    // ---- routines
+    const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let routineTemplates = [];
+
+    async function loadRoutines() {
+        let data;
+        try { data = await api("/api/routines"); } catch (e) { toast("Couldn't load routines", e.message, "error"); return; }
+        routineTemplates = data.templates || [];
+        renderRoutines(data.routines || []);
+    }
+
+    function renderRoutines(items) {
+        const list = $("routine-list");
+        list.innerHTML = items.length ? items.map((r) => `
+            <div class="routine${r.enabled ? "" : " paused"}" data-id="${escapeHtml(r.id)}">
+                <strong>${escapeHtml(r.title)}</strong>
+                <div class="routine-actions">
+                    <button class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}" data-r="toggle" aria-label="${r.enabled ? "Pause" : "Resume"} ${escapeHtml(r.title)}"></button>
+                    <button class="icon-btn" data-r="run" title="Run now" aria-label="Run ${escapeHtml(r.title)} now"><svg class="ic"><use href="#i-play"/></svg></button>
+                    <button class="icon-btn" data-r="open" title="Open its chat" aria-label="Open ${escapeHtml(r.title)} results"><svg class="ic"><use href="#i-sparkle"/></svg></button>
+                    <button class="icon-btn" data-r="delete" title="Delete" aria-label="Delete ${escapeHtml(r.title)}"><svg class="ic"><use href="#i-trash"/></svg></button>
+                </div>
+                <small>${escapeHtml(r.schedule)}${r.enabled ? "" : " · paused"}</small>
+                <p>${escapeHtml(r.instruction)}</p>
+            </div>`).join("")
+            : `<div class="chat-empty">No routines yet. Start from an idea below or make your own.</div>`;
+        list.querySelectorAll("[data-r]").forEach((b) => b.addEventListener("click", () => routineAction(b.closest(".routine").dataset.id, b.dataset.r, items)));
+        const titles = new Set(items.map((r) => r.title));
+        $("routine-templates").innerHTML = routineTemplates.filter((t) => !titles.has(t.title))
+            .map((t, i) => `<button class="template-btn" data-t="${i}">+ ${escapeHtml(t.title)}</button>`).join("");
+        $("routine-templates").querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => {
+            const t = routineTemplates.filter((x) => !titles.has(x.title))[Number(b.dataset.t)];
+            openRoutineForm(t);
+        }));
+    }
+
+    async function routineAction(id, action, items) {
+        const r = items.find((x) => x.id === id);
+        try {
+            if (action === "toggle") {
+                await api(`/api/routines/${id}`, { method: "POST", body: { enabled: !r.enabled } });
+            } else if (action === "run") {
+                await api(`/api/routines/${id}/run`, { method: "POST", body: {} });
+                toast("Running", `“${r.title}” is running. You'll get a notification when it's done.`);
+                return;
+            } else if (action === "open") {
+                closeSettings();
+                upsertChat({ id: r.chat_id, title: `⏰ ${r.title}`, updated_at: Date.now() / 1000 });
+                openChat(r.chat_id);
+                return;
+            } else if (action === "delete") {
+                if (!confirm(`Delete the routine “${r.title}”?`)) return;
+                await api(`/api/routines/${id}`, { method: "DELETE" });
+            }
+            loadRoutines();
+        } catch (e) { toast("Couldn't update routine", e.message, "error"); }
+    }
+
+    function openRoutineForm(t) {
+        $("routine-form").hidden = false;
+        $("rt-title").value = t?.title || "";
+        $("rt-instruction").value = t?.instruction || "";
+        $("rt-time").value = t?.time || "07:00";
+        const days = t?.days?.length ? t.days : DAY_KEYS;
+        document.querySelectorAll("#rt-days button").forEach((b) => b.classList.toggle("on", days.includes(b.dataset.day)));
+        $("rt-whatsapp").checked = false;
+        $("rt-call").checked = false;
+        $("rt-title").focus();
+    }
+
+    async function submitRoutine(e) {
+        e.preventDefault();
+        const days = [...document.querySelectorAll("#rt-days button.on")].map((b) => b.dataset.day);
+        if (!days.length) { toast("Pick a day", "Choose at least one day for this routine.", "error"); return; }
+        const deliver = ["app", ...($("rt-whatsapp").checked ? ["whatsapp"] : []), ...($("rt-call").checked ? ["call"] : [])];
+        try {
+            const data = await api("/api/routines", { method: "POST", body: {
+                title: $("rt-title").value, instruction: $("rt-instruction").value, time: $("rt-time").value, days, deliver,
+            } });
+            $("routine-form").hidden = true;
+            renderRoutines(data.routines || []);
+            toast("Routine created", "Zola will take it from here.");
+        } catch (err) { toast("Couldn't create routine", err.message, "error"); }
+    }
+
+    function previewVoice() {
+        const name = state.me?.first_name || "there";
+        speak(`Hi ${name}, it's Zola. This is how I'll sound when I read your messages and alerts to you.`, null,
+            { voice: $("voice-select").value, rate: Number($("voice-rate").value) });
+    }
+
+    // ------------------------------------------------------------ push notifications
+    const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+    async function swRegistration() {
+        return (await navigator.serviceWorker.getRegistration("/")) || navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    }
+
+    function b64ToBytes(b64) {
+        const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+        const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+        return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+    }
+
+    async function refreshPushStatus() {
+        const status = $("push-status"), toggle = $("push-toggle"), test = $("push-test");
+        $("push-ios-hint").hidden = !(isIOS() && !isStandalone());
+        toggle.hidden = test.hidden = true;
+        if (!pushSupported()) {
+            status.textContent = isIOS()
+                ? "To get alerts on iPhone, add Zola to your Home Screen first."
+                : "This browser can't receive push notifications.";
+            return;
+        }
+        if (Notification.permission === "denied") {
+            status.textContent = "Notifications are blocked for this site. Allow them in your browser's site settings, then come back here.";
+            return;
+        }
+        let sub = null;
+        try { sub = await (await swRegistration()).pushManager.getSubscription(); } catch { /* ignore */ }
+        state.pushOn = Boolean(sub) && Notification.permission === "granted";
+        status.innerHTML = state.pushOn
+            ? '<span class="status-on">On.</span> This device gets alerts even when Zola is closed.'
+            : "Off. Turn on to get alerts on this device even when Zola is closed.";
+        toggle.hidden = false;
+        toggle.textContent = state.pushOn ? "Turn off" : "Turn on";
+        toggle.className = state.pushOn ? "btn-ghost" : "btn-primary";
+        test.hidden = !state.pushOn;
+    }
+
+    async function togglePush() {
+        const btn = $("push-toggle");
+        btn.disabled = true;
+        try {
+            const reg = await swRegistration();
+            if (state.pushOn) {
+                const sub = await reg.pushManager.getSubscription();
+                if (sub) {
+                    await api("/api/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+                    await sub.unsubscribe();
+                }
+            } else {
+                if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications weren't allowed.");
+                const { public_key } = await api("/api/push/key");
+                const sub = (await reg.pushManager.getSubscription())
+                    || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(public_key) }));
+                await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+                toast("Notifications on", "You'll get alerts on this device even when Zola is closed.");
+            }
+        } catch (e) {
+            toast("Couldn't change notifications", e.message, "error");
+        } finally {
+            btn.disabled = false;
+            refreshPushStatus();
+        }
+    }
+
+    function maybeShowPushNudge() {
+        let dismissed = false;
+        try { dismissed = localStorage.getItem("zola_push_nudge") === "no"; } catch { /* storage blocked */ }
+        const iosNeedsInstall = isIOS() && !isStandalone();
+        const canAsk = pushSupported() && Notification.permission === "default";
+        if (dismissed || !(canAsk || iosNeedsInstall)) return;
+        if (iosNeedsInstall && !canAsk) {
+            $("push-nudge-sub").textContent = "On iPhone, add Zola to your Home Screen first.";
+            $("push-nudge-on").textContent = "Show me how";
+        }
+        $("push-nudge").hidden = false;
+    }
+
+    function dismissPushNudge() {
+        $("push-nudge").hidden = true;
+        try { localStorage.setItem("zola_push_nudge", "no"); } catch { /* storage blocked */ }
+    }
+
+    async function testPush() {
+        try {
+            const r = await api("/api/push/test", { method: "POST", body: {} });
+            if (!r.delivered) toast("Not delivered", "The push service didn't accept the test. Try turning notifications off and on again.", "error");
+        } catch (e) {
+            toast("Test failed", e.message, "error");
+        }
+    }
+
+    // ------------------------------------------------------------ notifications
+    async function pollNotifications() {
+        if (!state.me) return;
+        let data;
+        try { data = await api("/api/notifications"); } catch { return; }
+        state.notifs = data.notifications || [];
+        const badge = $("notif-badge");
+        badge.hidden = !state.notifs.length;
+        badge.textContent = state.notifs.length > 9 ? "9+" : String(state.notifs.length);
+        const firstLoad = state.shownNotifIds.size === 0 && !pollNotifications.ran;
+        pollNotifications.ran = true;
+        for (const n of state.notifs) {
+            if (state.shownNotifIds.has(n.id)) continue;
+            state.shownNotifIds.add(n.id);
+            if (firstLoad && Date.now() / 1000 - n.created_at > 120) continue; // don't replay old ones as toasts
+            toast(n.title, n.body);
+        }
+        if (!$("notif-panel").hidden) renderNotifPanel();
+    }
+
+    function renderNotifPanel() {
+        const list = $("notif-list");
+        if (!state.notifs.length) { list.innerHTML = `<div class="notif-empty">You're all caught up.</div>`; return; }
+        list.innerHTML = state.notifs.slice().reverse().map((n) => {
+            const tag = n.link ? "a" : "div";
+            const internal = n.link && /^\/\?chat=c[a-f0-9]+$/.test(n.link);
+            const href = internal ? ` href="${escapeHtml(n.link)}"` : n.link && /^https:\/\//.test(n.link) ? ` href="${escapeHtml(n.link)}" target="_blank" rel="noopener noreferrer"` : "";
+            return `<${tag} class="notif-item"${href}><strong>${escapeHtml(n.title)}</strong>${escapeHtml(n.body)}<small>${relTime(n.created_at)}</small></${tag}>`;
+        }).join("");
+    }
+
+    function toggleNotifPanel(force) {
+        const panel = $("notif-panel");
+        const open = force ?? panel.hidden;
+        panel.hidden = !open;
+        $("notif-btn").setAttribute("aria-expanded", String(open));
+        if (open) renderNotifPanel();
+    }
+
+    async function markAllRead() {
+        try { await api("/api/notifications/read", { method: "POST", body: { ids: [] } }); } catch { return; }
+        state.notifs = [];
+        $("notif-badge").hidden = true;
+        renderNotifPanel();
+    }
+
+    // ------------------------------------------------------------ wire up
+    function wire() {
+        $("new-chat-btn").addEventListener("click", newChat);
+        $("open-sidebar").addEventListener("click", openSidebar);
+        $("close-sidebar").addEventListener("click", closeSidebar);
+        $("backdrop").addEventListener("click", closeSidebar);
+        $("chat-list").addEventListener("click", (e) => {
+            const del = e.target.closest("[data-del]");
+            if (del) { deleteChat(del.dataset.del); return; }
+            const open = e.target.closest("[data-open]");
+            if (open) openChat(open.dataset.open);
+        });
+
+        document.querySelectorAll(".card[data-prompt]").forEach((card) => card.addEventListener("click", () => {
+            if (card.dataset.mode === "send") { send(card.dataset.prompt); return; }
+            const input = $("message-input");
+            input.value = card.dataset.prompt;
+            autosize();
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        }));
+
+        const input = $("message-input");
+        input.addEventListener("input", autosize);
+        input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && !e.shiftKey && !isTouch && !e.isComposing) { e.preventDefault(); send(); }
+        });
+        input.addEventListener("paste", (e) => {
+            const file = [...(e.clipboardData?.files || [])][0];
+            if (file) { e.preventDefault(); setAttachment(file); }
+        });
+
+        $("send-btn").addEventListener("click", () => (state.busy ? cancelWaiting() : send()));
+        $("attach-btn").addEventListener("click", () => $("file-input").click());
+        $("file-input").addEventListener("change", (e) => setAttachment(e.target.files[0]));
+        $("attachment-remove").addEventListener("click", clearAttachment);
+        $("camera-btn").addEventListener("click", openCamera);
+        $("capture-btn").addEventListener("click", capturePhoto);
+        $("camera-cancel").addEventListener("click", closeCamera);
+        $("mic-btn").addEventListener("click", () => (keepListening ? stopListening() : startListening()));
+        $("live-toggle").addEventListener("click", toggleLive);
+        $("hud-end").addEventListener("click", () => { if (state.live) toggleLive(); });
+        $("hud-mute").addEventListener("click", hudMute);
+        $("hud-core").addEventListener("click", hudCoreTap);
+
+        $("notif-btn").addEventListener("click", (e) => { e.stopPropagation(); toggleNotifPanel(); });
+        $("notif-clear").addEventListener("click", markAllRead);
+        $("notif-settings").addEventListener("click", () => openSettings("alerts"));
+        $("settings-btn").addEventListener("click", () => openSettings("alerts"));
+        $("settings-close").addEventListener("click", closeSettings);
+        $("settings-cancel").addEventListener("click", closeSettings);
+        $("settings-save").addEventListener("click", () => saveSettings());
+        document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+        $("routine-new").addEventListener("click", () => openRoutineForm(null));
+        $("rt-cancel").addEventListener("click", () => { $("routine-form").hidden = true; });
+        $("routine-form").addEventListener("submit", submitRoutine);
+        $("rt-days").addEventListener("click", (e) => { const b = e.target.closest("button[data-day]"); if (b) b.classList.toggle("on"); });
+        $("test-call").addEventListener("click", () => testContact("call"));
+        $("test-whatsapp").addEventListener("click", () => testContact("whatsapp"));
+        $("settings-modal").addEventListener("click", (e) => { if (e.target.id === "settings-modal") closeSettings(); });
+        $("voice-rate").addEventListener("input", showRate);
+        $("voice-preview").addEventListener("click", previewVoice);
+        $("push-toggle").addEventListener("click", togglePush);
+        $("push-test").addEventListener("click", testPush);
+        $("push-nudge-x").addEventListener("click", dismissPushNudge);
+        $("push-nudge-on").addEventListener("click", async () => {
+            if (isIOS() && !isStandalone() && !pushSupported()) { openSettings(); return; }
+            await togglePush();
+            if (state.pushOn || Notification.permission !== "default") $("push-nudge").hidden = true;
+        });
+        document.addEventListener("pointerdown", unlockAudio, { once: true });
+        document.addEventListener("keydown", unlockAudio, { once: true });
+        document.addEventListener("click", (e) => {
+            if (!$("notif-panel").hidden && !e.target.closest(".notif-wrap")) toggleNotifPanel(false);
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && state.live) { toggleLive(); return; }
+            if (e.key === "Escape") { toggleNotifPanel(false); closeSidebar(); if (!$("camera-modal").hidden) closeCamera(); if (!$("settings-modal").hidden) closeSettings(); }
+        });
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotifications(); });
+
+        // Drag & drop a file anywhere on the chat
+        const main = $("chat-main");
+        let dragDepth = 0;
+        main.addEventListener("dragenter", (e) => { if (e.dataTransfer?.types?.includes("Files")) { dragDepth++; $("drop-overlay").hidden = false; } });
+        main.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("drop-overlay").hidden = true; });
+        main.addEventListener("dragover", (e) => e.preventDefault());
+        main.addEventListener("drop", (e) => {
+            e.preventDefault(); dragDepth = 0; $("drop-overlay").hidden = true;
+            const file = e.dataTransfer?.files?.[0];
+            if (file) setAttachment(file);
+        });
+
+        if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+    }
+
+    wire();
+    boot();
+})();

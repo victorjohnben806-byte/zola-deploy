@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00C6FF"/>
+      <stop offset="100%" stop-color="#0052D4"/>
+    </linearGradient>
+  </defs>
+  <rect x="19" y="32" width="10" height="24" rx="5" fill="url(#g)"/>
+  <rect x="71" y="32" width="10" height="24" rx="5" fill="url(#g)"/>
+  <rect x="48.5" y="10" width="3" height="11" rx="1.5" fill="url(#g)"/>
+  <circle cx="50" cy="8" r="5.5" fill="url(#g)"/>
+  <path d="M 25,44 C 25,26 36,18 50,18 C 64,18 75,26 75,44 C 75,60 64,68 50,68 C 45,68 41,71 37,76 C 38.5,70 41,67 41,65 C 31,63 25,55 25,44 Z" fill="url(#g)"/>
+  <ellipse cx="50" cy="43" rx="20" ry="15" fill="#FFFFFF"/>
+  <ellipse cx="50" cy="43" rx="17.5" ry="12.8" fill="#0B0E14"/>
+  <path d="M 39,43 C 39,37 45,37 45,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+  <path d="M 55,43 C 55,37 61,37 61,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+  <path d="M 45,49 Q 50,53 55,49" stroke="#00C6FF" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+</svg>

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Zola – the AI assistant that only interrupts you when it matters</title>
+    <meta name="description" content="Zola is an AI assistant for your Gmail, Calendar and Drive. It screens new email, runs your routines, reminds you, and calls your phone when something can't wait.">
+    <meta name="theme-color" content="#050C1A">
+    <meta property="og:title" content="Zola only interrupts you when it matters">
+    <meta property="og:description" content="An AI assistant for your Gmail, Calendar and Drive that works in the background and calls you when something can't wait.">
+    <meta property="og:image" content="/og-image.png">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" type="image/svg+xml" href="/zola-logo.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css">
+    <script>document.documentElement.classList.add("js");</script>
+    <script src="/main.js" defer></script>
+</head>
+<!-- Change data-app-url if Zola moves to a new address. -->
+<body data-app-url="https://zola-deploy.onrender.com">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+        <linearGradient id="zg" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#00C6FF"/><stop offset="100%" stop-color="#0052D4"/>
+        </linearGradient>
+    </defs>
+    <symbol id="logo" viewBox="0 0 100 100">
+        <rect x="19" y="32" width="10" height="24" rx="5" fill="url(#zg)"/>
+        <rect x="71" y="32" width="10" height="24" rx="5" fill="url(#zg)"/>
+        <rect x="48.5" y="10" width="3" height="11" rx="1.5" fill="url(#zg)"/>
+        <circle cx="50" cy="8" r="5.5" fill="url(#zg)"/>
+        <path d="M 25,44 C 25,26 36,18 50,18 C 64,18 75,26 75,44 C 75,60 64,68 50,68 C 45,68 41,71 37,76 C 38.5,70 41,67 41,65 C 31,63 25,55 25,44 Z" fill="url(#zg)"/>
+        <ellipse cx="50" cy="43" rx="20" ry="15" fill="#FFFFFF"/>
+        <ellipse cx="50" cy="43" rx="17.5" ry="12.8" fill="#050C1A"/>
+        <path d="M 39,43 C 39,37 45,37 45,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+        <path d="M 55,43 C 55,37 61,37 61,43" stroke="#00C6FF" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+        <path d="M 45,49 Q 50,53 55,49" stroke="#00C6FF" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    </symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="m22 6-10 7L2 6"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17 6l3 3M14.5 8.5l2.5 2.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav" id="nav">
+    <a class="brand" href="#top" aria-label="Zola home"><svg><use href="#logo"/></svg><span>Zola</span></a>
+    <nav class="nav-links" aria-label="Sections">
+        <a href="#day">How it helps</a>
+        <a href="#voice">Voice</a>
+        <a href="#control">Privacy</a>
+        <a href="#faq">Questions</a>
+    </nav>
+    <div class="nav-cta">
+        <a class="nav-app js-app-link" href="https://zola-deploy.onrender.com">Open Zola</a>
+        <a class="btn btn-primary btn-small" href="#join">Join early access</a>
+    </div>
+</header>
+
+<main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+        <div class="hero-copy">
+            <h1 class="hero-title"><span class="line">Zola only</span> <span class="line">interrupts you</span> <span class="line">when it matters.</span></h1>
+            <p class="lede">An AI assistant for your Gmail, Calendar and Drive. It screens new email, runs your daily routines, reminds you, and calls your phone when something can't wait. Nothing is sent without your OK.</p>
+            <div class="hero-actions">
+                <a class="btn btn-primary" href="#join">Join early access</a>
+                <a class="btn btn-ghost js-app-link" href="https://zola-deploy.onrender.com">Open Zola</a>
+            </div>
+            <p class="hero-note">Runs in your browser and installs on your phone.</p>
+        </div>
+
+        <div class="stage" role="img" aria-label="Zola screening fourteen new emails: thirteen can wait, and one from a client who needs a signed contract by 5pm is flagged for you.">
+            <canvas class="core" id="core"></canvas>
+            <ol class="feed" aria-hidden="true">
+                <li class="feed-line" data-step="1"><span class="pip"></span>14 new emails read</li>
+                <li class="feed-line" data-step="2"><span class="pip"></span>13 can wait for your 6pm wrap-up</li>
+                <li class="flag" data-step="3">
+                    <div class="flag-head"><svg class="ic"><use href="#i-mail"/></svg>Ada Okafor needs you</div>
+                    <p>Wants the signed contract back by 5pm today.</p>
+                    <div class="flag-actions"><span>Draft a reply</span><span>Call me about it</span></div>
+                </li>
+            </ol>
+        </div>
+    </section>
+
+    <!-- A WEEKDAY -->
+    <section class="day" id="day" aria-labelledby="day-title">
+        <div class="section-head">
+            <h2 id="day-title">A weekday with Zola</h2>
+            <p>You set it up once. After that it works in the background: in your browser, on your phone, and on calls.</p>
+        </div>
+
+        <ol class="timeline" id="timeline">
+            <li class="moment">
+                <time>07:00</time>
+                <div class="moment-copy">
+                    <h3>Your morning briefing, by phone</h3>
+                    <p>Zola rings you with today's meetings, the emails worth your time, and the first thing to do. Ask a follow-up question and it answers on the same call.</p>
+                </div>
+                <div class="mock mock-call" aria-hidden="true">
+                    <div class="call-who"><svg><use href="#logo"/></svg><div><strong>Zola</strong><small>Calling you</small></div></div>
+                    <div class="call-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                    <p class="call-caption">“Three meetings today. Start with Tunde's proposal: he's waiting on you.”</p>
+                </div>
+            </li>
+            <li class="moment">
+                <time>09:40</time>
+                <div class="moment-copy">
+                    <h3>A full inbox, quietly sorted</h3>
+                    <p>It reads new mail as it arrives. Newsletters and receipts wait for later. The client who needs an answer today gets through, with a one-line summary.</p>
+                </div>
+                <div class="mock mock-inbox" aria-hidden="true">
+                    <div class="row muted"><span>Weekly design digest</span><em>Later</em></div>
+                    <div class="row muted"><span>Your order has shipped</span><em>Later</em></div>
+                    <div class="row hot"><span>Ada Okafor: contract by 5pm</span><em>Needs you</em></div>
+                    <div class="row muted"><span>New sign-in on your account</span><em>Checked</em></div>
+                    <div class="row muted"><span>Event invite: Friday mixer</span><em>Later</em></div>
+                </div>
+            </li>
+            <li class="moment">
+                <time>11:15</time>
+                <div class="moment-copy">
+                    <h3>A reply, ready when you are</h3>
+                    <p>Ask for a reply and Zola drafts it. It only goes out when you tap Send, and the same goes for sharing files and sending invites.</p>
+                </div>
+                <div class="mock mock-confirm" aria-hidden="true">
+                    <div class="confirm-head"><svg class="ic"><use href="#i-mail"/></svg>Email ready to send</div>
+                    <dl><dt>To</dt><dd>ada@okafor.studio</dd><dt>Subject</dt><dd>Re: Contract</dd></dl>
+                    <p class="confirm-body">Hi Ada, signed copy attached. Thanks for the quick turnaround.</p>
+                    <div class="confirm-actions"><span class="send">Send email</span><span>Cancel</span></div>
+                </div>
+            </li>
+            <li class="moment">
+                <time>15:00</time>
+                <div class="moment-copy">
+                    <h3>The reminder you'd have missed</h3>
+                    <p>Reminders arrive as notifications on every device you choose, even with Zola closed. Prefer a call? Ask for one.</p>
+                </div>
+                <div class="mock mock-push" aria-hidden="true">
+                    <svg><use href="#logo"/></svg>
+                    <div><strong>Zola: Reminder</strong><p>Design review in 15 minutes</p></div>
+                    <small>now</small>
+                </div>
+            </li>
+            <li class="moment">
+                <time>18:00</time>
+                <div class="moment-copy">
+                    <h3>A wrap-up on WhatsApp</h3>
+                    <p>A routine you set once: what's still waiting on you, and tomorrow's first meeting. Routines can arrive in the app, on WhatsApp, or as a call.</p>
+                </div>
+                <div class="mock mock-chat" aria-hidden="true">
+                    <div class="bubble"><strong>Evening wrap-up</strong>Two replies still waiting: Ada (contract) and Kemi (invoice). Tomorrow starts with a 9:30 standup.</div>
+                    <small>WhatsApp, 18:00</small>
+                </div>
+            </li>
+        </ol>
+    </section>
+
+    <!-- VOICE -->
+    <section class="voice" id="voice" aria-labelledby="voice-title">
+        <div class="voice-copy">
+            <h2 id="voice-title">Or just talk to it</h2>
+            <p>Live voice opens a full-screen display that listens, answers out loud, and listens again. Tap the core to interrupt it at any point.</p>
+            <ul class="voices">
+                <li><strong>Ezinne and Abeo</strong> speak Nigerian English</li>
+                <li><strong>Ava and Andrew</strong> sound American</li>
+                <li><strong>Sonia and Ryan</strong> sound British</li>
+            </ul>
+        </div>
+        <div class="hud" id="hud" data-state="standby">
+            <canvas id="hud-canvas" aria-hidden="true"></canvas>
+            <div class="hud-text" aria-live="polite">
+                <p class="hud-state" id="hud-state">Standby</p>
+                <p class="hud-you" id="hud-you"></p>
+                <p class="hud-zola" id="hud-zola"></p>
+            </div>
+            <button class="btn btn-ghost hud-play" id="hud-play"><svg class="ic"><use href="#i-play"/></svg><span>Play the demo</span></button>
+        </div>
+    </section>
+
+    <!-- CONTROL -->
+    <section class="control" id="control" aria-labelledby="control-title">
+        <h2 id="control-title">You stay in charge</h2>
+        <div class="pillars">
+            <div class="pillar">
+                <svg class="ic"><use href="#i-check"/></svg>
+                <h3>Nothing goes out without your tap</h3>
+                <p>Emails, shared files and meeting invites wait on a confirm card. Zola never sends them on its own.</p>
+            </div>
+            <div class="pillar">
+                <svg class="ic"><use href="#i-key"/></svg>
+                <h3>Your Google sign-in, your rules</h3>
+                <p>Zola connects through Google sign-in. You can remove its access at any time from your Google account settings.</p>
+            </div>
+            <div class="pillar">
+                <svg class="ic"><use href="#i-lock"/></svg>
+                <h3>Your account stays yours</h3>
+                <p>Each person's mail, chats and routines are kept separate. The AI provider Zola uses doesn't train its models on your data.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- STEPS -->
+    <section class="steps" aria-labelledby="steps-title">
+        <h2 id="steps-title">Set up in three steps</h2>
+        <ol class="step-list">
+            <li><span class="step-n">1</span><div><h3>Sign in with Google</h3><p>Zola connects to your Gmail, Calendar and Drive.</p></div></li>
+            <li><span class="step-n">2</span><div><h3>Tell Zola what matters</h3><p>“Clients, my bank, and interview invites.” That's what earns an alert.</p></div></li>
+            <li><span class="step-n">3</span><div><h3>Turn on notifications</h3><p>Add Zola to your phone and it can reach you even when it's closed.</p></div></li>
+        </ol>
+    </section>
+
+    <!-- FAQ -->
+    <section class="faq" id="faq" aria-labelledby="faq-title">
+        <h2 id="faq-title">Questions</h2>
+        <div class="faq-list">
+            <details>
+                <summary>Who can use Zola right now?</summary>
+                <p>Zola is in early access. Join the list below and you'll get an invite as soon as a spot opens.</p>
+            </details>
+            <details>
+                <summary>Which apps does it work with?</summary>
+                <p>Gmail, Google Calendar and Google Drive. Alerts can reach you as app notifications, on WhatsApp, or as a phone call.</p>
+            </details>
+            <details>
+                <summary>Can Zola send emails by itself?</summary>
+                <p>No. Zola drafts emails, file shares and meeting invites, then waits for you to tap confirm. It can save drafts to Gmail without asking.</p>
+            </details>
+            <details>
+                <summary>Does it work on my phone?</summary>
+                <p>Yes. Open Zola in your phone's browser and add it to your home screen. On iPhone, add it to the Home Screen first to get notifications.</p>
+            </details>
+            <details>
+                <summary>When would Zola call me?</summary>
+                <p>Only when you ask it to: for urgent emails if you switch that on, for reminders you want a call about, and for routines you set to arrive by call. Quiet hours keep your nights free.</p>
+            </details>
+            <details>
+                <summary>Can I stop Zola reading my email?</summary>
+                <p>Yes. Turn email alerts off in Settings, or remove Zola's access from your Google account at any time.</p>
+            </details>
+        </div>
+    </section>
+
+    <!-- JOIN -->
+    <section class="join" id="join" aria-labelledby="join-title">
+        <div class="join-inner">
+            <h2 id="join-title">Get early access</h2>
+            <p>Leave your email and we'll send you an invite when a spot opens.</p>
+            <form class="join-form" id="join-form" novalidate>
+                <label class="sr-only" for="join-name">Your name (optional)</label>
+                <input id="join-name" name="name" type="text" autocomplete="name" placeholder="Your name (optional)" maxlength="80">
+                <label class="sr-only" for="join-email">Email address</label>
+                <input id="join-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="200">
+                <button class="btn btn-primary" type="submit" id="join-submit">Join the list</button>
+            </form>
+            <p class="join-status" id="join-status" role="status" aria-live="polite"></p>
+        </div>
+    </section>
+</main>
+
+<footer class="footer">
+    <a class="brand" href="#top" aria-label="Zola home"><svg><use href="#logo"/></svg><span>Zola</span></a>
+    <nav aria-label="Footer">
+        <a class="js-app-link" href="https://zola-deploy.onrender.com">Open Zola</a>
+        <a href="#control">Privacy</a>
+        <a href="#faq">Questions</a>
+    </nav>
+    <small>© 2026 Zola</small>
+</footer>
+</body>
+</html>
