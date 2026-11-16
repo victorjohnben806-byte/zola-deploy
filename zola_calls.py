@@ -1,0 +1,218 @@
+"""Zola rings your phone (Twilio), speaks in its own voice, and you can talk back.
+
+Flow: place_call() -> Twilio calls the user -> Twilio asks /twilio/voice what to say ->
+Zola speaks and listens (<Gather input="speech">) -> /twilio/heard runs the agent in the
+background -> /twilio/answer polls until the reply is ready, speaks it, listens again.
+Only outbound calls exist, so nobody can ring in and pretend to be the user.
+"""
+import base64
+import hashlib
+import hmac
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from xml.sax.saxutils import escape, quoteattr
+
+import requests
+
+import zola_config as cfg
+from zola_storage import add_notification, get_user, store, touch_chat, user_settings
+
+E164 = re.compile(r"^\+[1-9]\d{7,14}$")
+GOODBYE = re.compile(r"\b(bye|goodbye|good bye|that'?s all|nothing( else)?|no thanks?|i'?m good|hang up|end (the )?call)\b", re.I)
+AUDIO_CACHE: dict[str, tuple[bytes, float]] = {}
+JOBS: dict[str, dict] = {}
+MAX_TURNS = 10
+ANSWER_WAIT_SECONDS = 45
+
+
+def configured() -> bool:
+    return bool(cfg.TWILIO_ACCOUNT_SID and cfg.TWILIO_AUTH_TOKEN and cfg.TWILIO_FROM_NUMBER and cfg.PUBLIC_BASE_URL)
+
+
+def valid_phone(number: str) -> bool:
+    return bool(E164.match(number or ""))
+
+
+# ---------------------------------------------------------------- rules
+def in_quiet_hours(email: str, now: datetime | None = None) -> bool:
+    s = user_settings(email)
+    start, end = s.get("quiet_start") or "", s.get("quiet_end") or ""
+    if not start or not end or start == end:
+        return False
+    now = (now or datetime.now(cfg.tz(get_user(email).get("timezone")))).strftime("%H:%M")
+    return start <= now < end if start < end else (now >= start or now < end)
+
+
+def _calls_last_day(email: str) -> int:
+    cutoff = time.time() - 86400
+    return len([t for t in store.get(f"calls:{email}", []) or [] if t > cutoff])
+
+
+# ---------------------------------------------------------------- placing calls
+def place_call(email: str, message: str, reason: str = "", respect_quiet: bool = True) -> str:
+    """Ring the user's phone and say `message`. Returns a short status sentence."""
+    if not configured():
+        return "Phone calls aren't set up on the server yet (Twilio settings are missing)."
+    phone = user_settings(email).get("phone", "")
+    if not valid_phone(phone):
+        return "There's no phone number saved. Add one in Settings, under Calls."
+    if respect_quiet and in_quiet_hours(email):
+        return "Didn't call because it's within quiet hours."
+    if _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
+        return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
+
+    call_id = "k" + uuid.uuid4().hex[:20]
+    chat_id = "c" + uuid.uuid4().hex[:16]
+    store.set(f"call:{call_id}", {"email": email, "message": message, "reason": reason, "chat_id": chat_id,
+                                  "created_at": time.time(), "turns": 0})
+    try:
+        r = requests.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{cfg.TWILIO_ACCOUNT_SID}/Calls.json",
+            auth=(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN),
+            data={"To": phone, "From": cfg.TWILIO_FROM_NUMBER, "Url": f"{cfg.PUBLIC_BASE_URL}/twilio/voice?call={call_id}",
+                  "Method": "POST", "Timeout": "30"},
+            timeout=20,
+        )
+    except Exception as e:
+        return f"Couldn't reach Twilio: {e}"
+    if r.status_code >= 300:
+        try:
+            detail = r.json().get("message", r.text)
+        except Exception:
+            detail = r.text
+        return f"The call didn't go through: {str(detail)[:200]}"
+
+    store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
+    touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
+    _seed_thread(email, chat_id, message)
+    return "Calling now."
+
+
+def _seed_thread(email, chat_id, message):
+    """Put what Zola said on the call into the chat, so follow-up questions have context."""
+    try:
+        import zola_agent as za
+        from langchain_core.messages import AIMessage
+
+        agent = za.build_agent(email, za.RequestContext(email, chat_id, "phone"))
+        agent.update_state({"configurable": {"thread_id": za.thread_id(email, chat_id)}}, {"messages": [AIMessage(content=message)]})
+    except Exception as e:
+        print(f"[Calls] Couldn't save call context: {e}")
+
+
+# ---------------------------------------------------------------- Twilio webhooks
+def valid_signature(url: str, params: dict, signature: str) -> bool:
+    if not cfg.TWILIO_AUTH_TOKEN or not signature:
+        return False
+    data = url + "".join(k + params[k] for k in sorted(params))
+    digest = base64.b64encode(hmac.new(cfg.TWILIO_AUTH_TOKEN.encode(), data.encode(), hashlib.sha1).digest()).decode()
+    return hmac.compare_digest(digest, signature)
+
+
+def _twiml(*parts: str) -> str:
+    return '<?xml version="1.0" encoding="UTF-8"?><Response>' + "".join(parts) + "</Response>"
+
+
+def audio(audio_id: str) -> bytes | None:
+    item = AUDIO_CACHE.get(audio_id)
+    if not item or item[1] < time.time():
+        return None
+    return item[0]
+
+
+def _speak(email: str, text: str) -> str:
+    """Zola's own voice (same as in the app); Twilio's built-in voice if that fails."""
+    for k in [k for k, v in AUDIO_CACHE.items() if v[1] < time.time()]:
+        AUDIO_CACHE.pop(k, None)
+    try:
+        import zola_voice
+
+        s = user_settings(email)
+        mp3 = zola_voice.synthesize(text, s.get("voice", ""), s.get("voice_rate", 0))
+        aid = uuid.uuid4().hex
+        AUDIO_CACHE[aid] = (mp3, time.time() + 900)
+        return f"<Play>{cfg.PUBLIC_BASE_URL}/twilio/audio/{aid}.mp3</Play>"
+    except Exception as e:
+        print(f"[Calls] Voice synthesis failed, using Twilio voice: {e}")
+        return f"<Say voice={quoteattr(cfg.TWILIO_SAY_VOICE)}>{escape(text)}</Say>"
+
+
+def _gather(call_id: str, inner: str) -> str:
+    return (
+        f'<Gather input="speech" action="{cfg.PUBLIC_BASE_URL}/twilio/heard?call={call_id}" method="POST" '
+        f'speechTimeout="auto" timeout="6" language="{cfg.TWILIO_SPEECH_LANGUAGE}" actionOnEmptyResult="true">{inner}</Gather>'
+    )
+
+
+def _goodbye(email: str, text: str = "Okay. Talk soon!") -> str:
+    return _twiml(_speak(email, text), "<Hangup/>")
+
+
+def voice_start(call_id: str) -> str:
+    sess = store.get(f"call:{call_id}")
+    if not sess:
+        return _twiml("<Hangup/>")
+    email = sess["email"]
+    name = (get_user(email).get("name") or "there").split(" ")[0]
+    opening = f"Hi {name}, it's Zola. {sess['message']}"
+    return _twiml(
+        _speak(email, opening),
+        _gather(call_id, _speak(email, "Anything you'd like me to do? Just say it, or hang up.")),
+        _speak(email, "Okay. Talk soon!"),
+        "<Hangup/>",
+    )
+
+
+def heard(call_id: str, speech: str) -> str:
+    sess = store.get(f"call:{call_id}")
+    if not sess:
+        return _twiml("<Hangup/>")
+    email = sess["email"]
+    speech = (speech or "").strip()
+    if not speech or GOODBYE.search(speech) and len(speech.split()) <= 5:
+        return _goodbye(email)
+    if sess.get("turns", 0) >= MAX_TURNS:
+        return _goodbye(email, "Let's continue in the app. Talk soon!")
+    store.update(f"call:{call_id}", {}, lambda s: s.__setitem__("turns", s.get("turns", 0) + 1))
+
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {"done": False, "reply": "", "started": time.time(), "notify": False}
+
+    def work():
+        job = JOBS[job_id]
+        try:
+            import zola_agent as za
+
+            touch_chat(email, sess["chat_id"], f"📞 Call · {sess.get('reason') or 'Zola'}")
+            job["reply"] = za.run_chat(email, sess["chat_id"], speech, None, channel="phone")["response"]
+        except Exception as e:
+            print(f"[Calls] Agent failed during call: {e!r}")
+            job["reply"] = "Sorry, I ran into a problem doing that. Please try again in the app."
+        job["done"] = True
+        if job["notify"]:
+            add_notification(email, "From your call", job["reply"][:300], "call", f"/?chat={sess['chat_id']}")
+
+    threading.Thread(target=work, daemon=True).start()
+    return _twiml(_speak(email, "One moment."), f'<Redirect method="POST">{cfg.PUBLIC_BASE_URL}/twilio/answer?call={call_id}&amp;job={job_id}</Redirect>')
+
+
+def answer(call_id: str, job_id: str) -> str:
+    sess = store.get(f"call:{call_id}")
+    job = JOBS.get(job_id)
+    if not sess or not job:
+        return _twiml("<Hangup/>")
+    email = sess["email"]
+    if not job["done"]:
+        if time.time() - job["started"] < ANSWER_WAIT_SECONDS:
+            return _twiml('<Pause length="2"/>', f'<Redirect method="POST">{cfg.PUBLIC_BASE_URL}/twilio/answer?call={call_id}&amp;job={job_id}</Redirect>')
+        job["notify"] = True
+        return _goodbye(email, "This is taking longer than expected. I'll send the answer to your Zola app. Talk soon!")
+    reply = JOBS.pop(job_id)["reply"]
+    return _twiml(
+        _gather(call_id, _speak(email, reply)),
+        _speak(email, "Okay. Talk soon!"),
+        "<Hangup/>",
+    )

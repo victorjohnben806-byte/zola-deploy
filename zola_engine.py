@@ -1,0 +1,263 @@
+"""Background engine: fires reminders, watches inboxes, and queues notifications
+that the web app picks up (and pushes to phones when Firebase is set up)."""
+import threading
+import time
+from datetime import datetime, timezone
+
+import zola_config as cfg
+from zola_storage import add_notification, all_user_emails, get_user, store, user_settings
+
+_started = False
+_start_lock = threading.Lock()
+_firebase_ready = None
+
+EMAIL_CHECK_EVERY = 4  # ticks -> roughly every 2 minutes with a 30s interval
+
+
+# ---------------------------------------------------------------- push
+def _firebase():
+    global _firebase_ready
+    if _firebase_ready is None:
+        _firebase_ready = False
+        sa = cfg.load_json_secret("FIREBASE_SERVICE_ACCOUNT_JSON", "firebase_service_account.json")
+        if sa:
+            try:
+                import firebase_admin
+                from firebase_admin import credentials
+
+                if not firebase_admin._apps:
+                    firebase_admin.initialize_app(credentials.Certificate(sa))
+                _firebase_ready = True
+            except Exception as e:
+                print(f"[Push] Firebase disabled: {e}")
+    return _firebase_ready
+
+
+def push(email: str, title: str, body: str):
+    tokens = get_user(email).get("fcm_tokens") or []
+    if not tokens or not _firebase():
+        return
+    from firebase_admin import messaging
+
+    for token in tokens:
+        try:
+            messaging.send(
+                messaging.Message(
+                    notification=messaging.Notification(title=title, body=body),
+                    token=token,
+                    android=messaging.AndroidConfig(notification=messaging.AndroidNotification(sound="default")),
+                    apns=messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(sound="default"))),
+                )
+            )
+        except Exception as e:
+            print(f"[Push] {email}: {e}")
+
+
+def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsapp: bool | None = None):
+    """Deliver an alert: in the app, as push notifications, and on WhatsApp if the user turned that on."""
+    note = add_notification(email, title, body, kind, link)
+    push(email, title, body)  # Firebase (mobile app, if one is ever built)
+    try:
+        import zola_push
+
+        zola_push.send(email, f"Zola · {title}", body, url=link or "/", tag=note["id"])
+    except Exception as e:
+        print(f"[Push] Web push failed for {email}: {e}")
+    if whatsapp is None:
+        whatsapp = kind in ("email", "reminder") and bool(user_settings(email).get("whatsapp_alerts"))
+    if whatsapp:
+        try:
+            import zola_whatsapp
+
+            zola_whatsapp.send(email, title, body)
+        except Exception as e:
+            print(f"[WhatsApp] {email}: {e}")
+
+
+def call(email: str, message: str, reason: str, respect_quiet: bool = True):
+    try:
+        import zola_calls
+
+        result = zola_calls.place_call(email, message, reason=reason, respect_quiet=respect_quiet)
+        print(f"[Calls] {email}: {result}")
+    except Exception as e:
+        print(f"[Calls] {email}: {e}")
+
+
+# ---------------------------------------------------------------- reminders
+def process_reminders(email: str, now: datetime | None = None):
+    from zola_agent import parse_dt
+
+    now = now or datetime.now(timezone.utc)
+    tz_name = get_user(email).get("timezone")
+
+    def is_due(trigger):
+        try:
+            return now >= parse_dt(trigger["trigger_time_iso"], tz_name)
+        except Exception:
+            return True  # unreadable time: fire once and move on rather than block the loop
+
+    items = store.get(f"reminders:{email}", []) or []
+    if not any(not r.get("completed") and not t.get("sent") and is_due(t) for r in items for t in r.get("triggers", [])):
+        return
+
+    due = []
+    to_call = []
+
+    def _mark(reminders):
+        for r in reminders:
+            if r.get("completed"):
+                continue
+            for t in r.get("triggers", []):
+                if not t.get("sent") and is_due(t):
+                    t["sent"] = True
+                    late = False
+                    try:
+                        late = (now - parse_dt(t["trigger_time_iso"], tz_name)).total_seconds() > 1800
+                    except Exception:
+                        pass
+                    due.append(("(Late) " if late else "") + t.get("message", r.get("task_name", "Reminder")))
+                    if t.get("call"):
+                        to_call.append(r.get("task_name", "your reminder"))
+            if r.get("triggers") and all(t.get("sent") for t in r["triggers"]):
+                r["completed"] = True
+
+    store.update(f"reminders:{email}", [], _mark)
+    for msg in due:
+        notify(email, "Reminder", msg, "reminder")
+    for task in to_call:
+        call(email, f"This is your reminder: {task}.", "Reminder", respect_quiet=False)  # explicitly asked for
+
+
+# ---------------------------------------------------------------- inbox
+ALERT_QUERIES = {
+    "smart": "in:inbox is:unread newer_than:1d -category:promotions -category:social -category:forums",
+    "important": "in:inbox is:unread is:important newer_than:1d",
+    "all": "in:inbox is:unread newer_than:1d",
+}
+
+
+def _sender_name(raw: str) -> str:
+    return raw.split("<")[0].strip().strip('"') or raw
+
+
+def check_inbox(email: str):
+    """Look for new mail. Watches always alert; general alerts follow the user's mode:
+    smart = the AI reads new mail and alerts only on what matters to them."""
+    from zola_agent import GoogleServices, NeedsReauth, _headers, get_credentials, triage_emails
+
+    try:
+        gmail = GoogleServices(get_credentials(email)).gmail
+    except NeedsReauth:
+        return
+    mode = user_settings(email).get("email_alerts", "smart")
+    seen_key = f"seen:{email}"
+    seen_list = store.get(seen_key)
+    first_run = seen_list is None
+    seen = set(seen_list or [])
+
+    queries = []  # (gmail query, label, kind)
+    for w in store.get(f"watches:{email}", []) or []:
+        queries.append((f"({w['query']}) newer_than:2d", w.get("label") or "Inbox watch", "watch"))
+    if mode in ALERT_QUERIES:
+        queries.append((ALERT_QUERIES[mode], "", mode))
+
+    alerts = []  # (title, body, link)
+    to_triage = []
+    urgent_calls = []
+    for q, label, kind in queries:
+        try:
+            res = gmail.users().messages().list(userId="me", q=q, maxResults=10).execute()
+        except Exception as e:
+            print(f"[Engine] Gmail query failed for {email}: {e}")
+            continue
+        for m in res.get("messages", []):
+            if m["id"] in seen:
+                continue
+            seen.add(m["id"])
+            if first_run:
+                continue  # don't flood a brand-new user with old mail
+            msg = gmail.users().messages().get(
+                userId="me", id=m["id"], format="metadata", metadataHeaders=["From", "Subject"]
+            ).execute()
+            h = _headers(msg)
+            item = {
+                "id": m["id"],
+                "from": h.get("from", ""),
+                "subject": h.get("subject", "(no subject)"),
+                "snippet": msg.get("snippet", ""),
+                "gmail_important": "IMPORTANT" in msg.get("labelIds", []),
+                "link": f"https://mail.google.com/mail/u/{email}/#all/{msg.get('threadId')}",
+            }
+            if kind == "smart":
+                to_triage.append(item)
+            else:
+                title = label or ("Important email" if kind == "important" else "New email")
+                alerts.append((title, f"{_sender_name(item['from'])}: {item['subject']}", item["link"]))
+
+    if to_triage:
+        try:
+            picked = triage_emails(email, to_triage[:15])
+            wants_calls = bool(user_settings(email).get("call_urgent"))
+            for item in to_triage:
+                if item["id"] in picked:
+                    summary = picked[item["id"]]["summary"] or item["subject"]
+                    alerts.append(("Important email", f"{_sender_name(item['from'])}: {summary}", item["link"]))
+                    if picked[item["id"]]["urgent"] and wants_calls:
+                        urgent_calls.append(f"You have an urgent email from {_sender_name(item['from'])}. {summary}")
+        except Exception as e:
+            # AI unavailable: fall back to Gmail's own Important label so nothing urgent is missed
+            print(f"[Engine] Triage failed for {email}, using Gmail labels: {e}")
+            for item in to_triage:
+                if item["gmail_important"]:
+                    alerts.append(("Important email", f"{_sender_name(item['from'])}: {item['subject']}", item["link"]))
+
+    store.set(seen_key, list(seen)[-500:])
+    for title, body, link in alerts:
+        notify(email, title, body, "email", link)
+    if urgent_calls:
+        call(email, " ".join(urgent_calls[:2]), "Urgent email")
+
+
+# ---------------------------------------------------------------- loop
+def _loop():
+    print("[Engine] Background engine started.")
+    tick = 0
+    while True:
+        tick += 1
+        try:
+            emails = all_user_emails()
+        except Exception as e:
+            print(f"[Engine] Could not list users: {e}")
+            emails = []
+        for email in emails:
+            try:
+                process_reminders(email)
+            except Exception as e:
+                print(f"[Engine] Reminders failed for {email}: {e}")
+            try:
+                import zola_routines
+
+                for routine in zola_routines.claim_due(email):
+                    zola_routines.run_in_background(email, routine)
+            except Exception as e:
+                print(f"[Engine] Routines failed for {email}: {e}")
+            if tick % EMAIL_CHECK_EVERY == 1:
+                try:
+                    check_inbox(email)
+                except Exception as e:
+                    print(f"[Engine] Inbox check failed for {email}: {e}")
+        time.sleep(cfg.ENGINE_INTERVAL_SECONDS)
+
+
+def start_engine():
+    """Safe to call more than once; starts one thread per process."""
+    global _started
+    if not cfg.ENGINE_ENABLED:
+        print("[Engine] Disabled by ZOLA_DISABLE_ENGINE.")
+        return
+    with _start_lock:
+        if _started:
+            return
+        _started = True
+    threading.Thread(target=_loop, name="zola-engine", daemon=True).start()

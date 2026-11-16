@@ -1,0 +1,133 @@
+# Zola – AI personal assistant
+
+A Flask web app that connects to a user's Gmail, Google Calendar and Google Drive, with a Groq-hosted model running a LangGraph agent.
+
+## What's in here
+
+| File | What it does |
+|---|---|
+| `whatsapp_agent.py` | Web server: sign-in, pages, API routes. (Name kept so your Render start command still works.) |
+| `zola_agent.py` | The agent: tools, system prompt, attachments, confirm-before-sending, chat history |
+| `zola_engine.py` | Background loop: reminders, inbox alerts, notifications |
+| `zola_storage.py` | Saves users, tokens, reminders, chats and notifications in Postgres (or SQLite locally) |
+| `zola_config.py` | Settings, all read from environment variables |
+| `zola_push.py` | Push notifications to phones/computers (Web Push) |
+| `zola_voice.py` | Natural text-to-speech for spoken replies |
+| `zola_llm.py` | Which AI model is used, and automatic fallback when one hits a rate limit |
+| `zola_routines.py` | Routines: things Zola does on its own at set times |
+| `zola_calls.py` | Phone calls through Twilio (Zola speaks, you can talk back) |
+| `zola_whatsapp.py` | WhatsApp alerts through Meta's WhatsApp Cloud API |
+| `static/hud.js` | The full-screen live-voice interface |
+| `static/sw.js`, `static/manifest.webmanifest`, `static/icons/` | Lets Zola show notifications and be installed on a home screen |
+| `whatsapp_agent_test.py` | Thin wrapper so an older start command that points at this file still works |
+| `.env.example` | List of every setting, with no values |
+| `templates/index.html`, `static/` | The frontend |
+| `landing/` | The public landing page, deployed separately as a free Render Static Site (see `landing/README.md`) |
+
+## Deploy on Render
+
+### 1. Rotate the old keys first
+The old code had live keys written into it. Create new ones and delete the old ones:
+- Groq: console.groq.com → API Keys
+- Fireflies: app.fireflies.ai → Integrations → Fireflies API
+- Google OAuth client secret: Google Cloud Console → APIs & Services → Credentials → your OAuth client → reset secret
+- Firebase service account: Firebase console → Project settings → Service accounts → generate a new key, then delete the old key in Google Cloud IAM
+- Also revoke the old saved Google sign-in at myaccount.google.com/permissions (remove "Zola"), then sign in again.
+
+### 2. Add a Postgres database
+Render → New → PostgreSQL. Copy its **Internal Database URL**.
+
+### 3. Environment variables (Render → your service → Environment)
+
+| Variable | Required | Value |
+|---|---|---|
+| `FLASK_SECRET_KEY` | yes | A long random string: `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `GROQ_API_KEY` | yes | Your new Groq key |
+| `DATABASE_URL` | yes | The Postgres Internal Database URL |
+| `GOOGLE_CLIENT_SECRETS_JSON` | yes* | The whole contents of `client_secrets.json` (*or upload it as a Secret File named `client_secrets.json`) |
+| `OAUTH_REDIRECT_URI` | optional | Defaults to Render's own URL + `/oauth2callback`, i.e. `https://zola-deploy.onrender.com/oauth2callback`. Whatever it is must be listed in Google Cloud Console → your OAuth client → Authorized redirect URIs. |
+| `FIREFLIES_API_KEY` | optional | Your new Fireflies key |
+| `FIREFLIES_OWNER_EMAILS` | optional | Emails allowed to use the Fireflies tools, comma-separated. The key is for one Fireflies account, so without this anyone who signed in could read your meeting notes. |
+| `ALLOWED_EMAILS` | optional | Comma-separated list of who may sign in. Empty means any Google account. |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | optional | For phone push notifications later (or Secret File `firebase_service_account.json`) |
+| `LLM_MODEL` | optional | Main model. Defaults to `openai/gpt-oss-120b`. **If you set `GROQ_MODEL=qwen/qwen3.8-27b` on Render before, delete it** (see "AI model" below) |
+| `LLM_FALLBACK_MODELS` | optional | Backup model(s) tried when the main one is rate limited. Default `openai/gpt-oss-20b` |
+| `LLM_TRIAGE_MODEL` | optional | Model that screens new email. Default `openai/gpt-oss-20b` (its own rate limit, so it doesn't eat the chat model's quota) |
+| `LLM_REASONING_EFFORT` | optional | `low` (default), `medium` or `high`. Lower = fewer tokens per request |
+| `ZOLA_HISTORY_CHARS` | optional | How much past conversation is sent with each request (default 16000 characters) |
+| `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_API_KEY` | optional | To use a non-Groq model, set `LLM_PROVIDER=openai_compatible` plus the provider's base URL, key and `LLM_MODEL` (works with OpenAI, OpenRouter, Google Gemini's OpenAI-compatible endpoint, and others) |
+| `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | optional | Turns on phone calls (see "Phone calls" below) |
+| `TWILIO_SPEECH_LANGUAGE` | optional | How Twilio understands you on calls. Default `en-NG` (Nigerian English) |
+| `ZOLA_MAX_CALLS_PER_DAY` | optional | Safety cap on calls per user per day (default 6) |
+| `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_TEMPLATE` | optional | Turns on WhatsApp alerts (see "WhatsApp" below) |
+| `ZOLA_LANDING_ORIGINS` | optional | Address of the landing page (e.g. `https://zola-landing.onrender.com`), so only it can send early-access sign-ups |
+| `ZOLA_ADMIN_EMAILS` | optional | Your email: you're notified of each sign-up and can ask Zola "who's on the waitlist?" |
+| `ELEVENLABS_API_KEY` | optional | Adds a "Premium · ElevenLabs" voice. Without it, Zola uses free Microsoft neural voices |
+| `ELEVENLABS_VOICE_ID` | optional | Which ElevenLabs voice to use (default George, `JBFqnCBsd6RMkjVDRZzb`) |
+| `ZOLA_TTS_VOICE` | optional | Default free voice for new users (default `en-US-AvaMultilingualNeural`) |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | optional | Push notification keys. Leave empty: Zola generates and stores a pair automatically |
+| `LLM_VISION_MODEL` | optional | Model used to describe photos. Default `qwen/qwen3.8-27b`; run `check_models.py` to see what your key offers |
+| `ZOLA_DEFAULT_TIMEZONE` | optional | Defaults to `Africa/Lagos` (each user's browser timezone is picked up automatically) |
+
+### 4. Build and start commands
+- Build: `pip install -r requirements.txt`
+- Start: `gunicorn whatsapp_agent:app --workers 1 --threads 8 --timeout 180 --bind 0.0.0.0:$PORT`
+
+If your current start command points at `whatsapp_agent_test.py`, it still works: that file now just loads the app from `whatsapp_agent.py`. Using gunicorn is still better than `python …`.
+
+Keep `--workers 1`, because the reminder engine runs inside the web process and a second worker would send every alert twice.
+
+### Background alerts and push notifications
+- Every ~2 minutes Zola checks each user's inbox. In **Smart** mode (the default), the AI reads new unread mail (skipping Gmail's Promotions/Social tabs) and alerts only on what matters, using the user's own "what counts as important" description. If the AI is unavailable, it falls back to Gmail's Important label.
+- Alerts show in the app (bell + pop-up) and as **push notifications** on every device where the user tapped "Turn on". Push works on Android, Windows, Mac and Linux browsers. On **iPhone/iPad** (iOS 16.4+), the user must first add Zola to the Home Screen (Share → Add to Home Screen) and open it from there.
+- Users can change all of this in Settings (gear icon) or just tell Zola in chat ("alert me about anything from investors", "turn email alerts off").
+
+### Voice
+Replies are read aloud with natural neural voices generated on the server (free Microsoft voices via `edge-tts`, including Nigerian English voices Ezinne and Abeo). Users pick a voice and speed in Settings. If the server voice fails, the browser's built-in voice takes over automatically.
+
+### AI model and rate limits
+On Groq's free plan each model has its own small per-minute and per-day token allowance, and an assistant with ~25 tools plus chat history uses a lot of tokens per message. That's what caused the "limit" errors. Zola now:
+- uses Groq's **production** models: `openai/gpt-oss-120b` for chat and `openai/gpt-oss-20b` for email screening and as the backup;
+- switches to the backup model automatically when the main one is rate limited, continuing the same request;
+- sends only recent conversation turns and shorter tool results with each request, with "low" reasoning effort.
+
+For steady daily use, upgrade the Groq account to the paid Developer plan (console.groq.com → Settings → Billing). Limits go up a lot and gpt-oss-120b costs very little per message.
+
+### Routines
+Things Zola does on its own at set times, like "every weekday at 7am, brief me on my day". Create them in chat or in Settings → Routines. Each routine has its own chat with every result, sends a notification, and can also send the result on WhatsApp or read it to you on a phone call. If the server was asleep at the scheduled time, the routine still runs when it wakes up (within 6 hours).
+
+### Phone calls (Twilio)
+Zola can ring the user's phone: for urgent emails (if they turn it on), for reminders they asked to be called about, for routines delivered by call, or when asked in chat ("call me"). Zola speaks in the same voice as the app, and the user can talk back; the conversation is saved as a chat. Only Zola places calls (there's no dial-in), so nobody can phone in pretending to be the user. Anything that needs confirming, like sending an email, still waits for the confirm button in the app.
+1. Create a Twilio account, buy a phone number with Voice, and add some credit. Calls to Nigerian mobiles are billed per minute.
+2. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` (e.g. `+15551234567`) on Render.
+3. Twilio trial accounts can only call numbers you've verified in the Twilio console, so verify your own number or upgrade.
+4. In Zola: Settings → Calls → add your number → "Test call".
+
+WhatsApp *calls* aren't possible here, because Meta doesn't allow businesses to start WhatsApp calls to users in Nigeria. Zola uses normal phone calls instead.
+
+### WhatsApp alerts
+1. In Meta for Developers, create an app with the WhatsApp product, and note the **Phone number ID** and a **permanent access token** (from a System User).
+2. Create a **Utility** message template named e.g. `zola_alert` with body text like `Zola: {{1}} - {{2}}` and wait for approval. Meta only lets businesses start a WhatsApp conversation with an approved template.
+3. Set `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` and `WHATSAPP_TEMPLATE=zola_alert` on Render.
+4. In Zola: Settings → Calls → turn on "Send important alerts on WhatsApp" → "Test WhatsApp".
+
+### Live voice
+The "Live voice" button opens a full-screen interface: Zola listens, replies out loud, then listens again. Tap the glowing core to interrupt or to start talking, and press Esc or ✕ to close. Voice input uses the browser's speech recognition, which works best in Chrome and Edge.
+
+### 5. Keeping reminders on time
+Render's free plan puts the service to sleep after about 15 minutes without visits, and while it sleeps no reminders or inbox alerts go out. When it wakes up, missed reminders arrive marked "(Late)". This also stops routines, urgent-email calls and WhatsApp alerts. To keep it awake, either move to a paid instance or have a free uptime monitor (UptimeRobot, cron-job.org) request `https://zola-deploy.onrender.com/healthz` every 10 minutes.
+
+### 6. Google "Testing" mode
+While your OAuth consent screen is in **Testing**, Google expires sign-ins after 7 days, so users have to sign in again each week (Zola now shows a clear "sign in again" message instead of breaking). Only test users you've added can sign in. Publishing the app removes both limits, but because it uses Gmail's full-access scope Google will require a verification review first.
+
+## Run locally
+```bash
+pip install -r requirements.txt
+export GROQ_API_KEY=...            # new key
+# put client_secrets.json next to the code (it's git-ignored)
+python whatsapp_agent.py           # http://127.0.0.1:5000
+```
+Without `DATABASE_URL`, local data goes in `zola_local.sqlite` and `chat_history.sqlite`. Any old `tokens/` folder and `database.json` are imported automatically the first time.
+
+## Never commit
+`client_secrets.json`, `credentials.json`, `firebase_service_account.json`, `tokens/`, `database.json`, `*.sqlite`. All are listed in `.gitignore`.

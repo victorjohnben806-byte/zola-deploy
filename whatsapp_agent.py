@@ -1,0 +1,569 @@
+"""Zola web server.
+
+Run locally:   python whatsapp_agent.py
+On Render:     gunicorn whatsapp_agent:app --workers 1 --threads 8 --timeout 180
+(Keep ONE worker: the background reminder engine runs inside the web process.)
+"""
+import json
+import os
+import re
+import time
+import uuid
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+from functools import wraps
+from urllib.parse import quote
+
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+import zola_config as cfg
+
+if not cfg.IS_PRODUCTION:
+    os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")  # http://localhost only
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
+from flask import Response, send_from_directory  # noqa: E402
+
+from zola_storage import (  # noqa: E402
+    add_notification, get_token, get_user, migrate_legacy_files, save_settings, save_token, store, touch_chat, update_user,
+    user_settings,
+)
+import zola_agent as zagent  # noqa: E402
+import zola_calls  # noqa: E402
+import zola_push  # noqa: E402
+import zola_routines  # noqa: E402
+import zola_whatsapp  # noqa: E402
+import zola_voice  # noqa: E402
+from zola_engine import start_engine  # noqa: E402
+
+app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+app.config.update(
+    SECRET_KEY=cfg.flask_secret_key(),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=cfg.IS_PRODUCTION,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    MAX_CONTENT_LENGTH=int(cfg.MAX_UPLOAD_MB * 1.4 * 1024 * 1024) + 512 * 1024,
+)
+ASSET_VERSION = str(int(time.time()))
+CHAT_ID_RE = re.compile(r"^c[a-f0-9]{8,32}$")
+
+migrate_legacy_files()
+start_engine()
+
+
+@app.after_request
+def security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: blob: https:; "
+        "media-src 'self' blob:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    )
+    return resp
+
+
+# ======================================================================
+# Auth
+# ======================================================================
+def _redirect_uri():
+    # Explicit setting wins; on Render, RENDER_EXTERNAL_URL is e.g. https://zola-deploy.onrender.com
+    if os.getenv("OAUTH_REDIRECT_URI"):
+        return os.environ["OAUTH_REDIRECT_URI"]
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        return os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/oauth2callback"
+    return url_for("oauth2callback", _external=True)
+
+
+@app.route("/login")
+def login():
+    flow = zagent.oauth_flow(_redirect_uri())
+    authorization_url, state = flow.authorization_url(
+        access_type="offline", prompt="consent", include_granted_scopes="true", code_challenge_method="S256"
+    )
+    session["oauth_state"] = state
+    session["code_verifier"] = flow.code_verifier
+    return redirect(authorization_url)
+
+
+def _auth_error(code):
+    session.pop("oauth_state", None)
+    session.pop("code_verifier", None)
+    return redirect(f"/?auth_error={quote(code)}")
+
+
+@app.route("/oauth2callback")
+def oauth2callback():
+    if request.args.get("error"):
+        return _auth_error("denied")
+    state = session.get("oauth_state")
+    if not state or state != request.args.get("state"):
+        return _auth_error("expired")
+    try:
+        flow = zagent.oauth_flow(_redirect_uri(), state=state)
+        if session.get("code_verifier"):
+            flow.code_verifier = session["code_verifier"]
+        flow.fetch_token(authorization_response=request.url)
+        creds = flow.credentials
+        profile = zagent.fetch_google_profile(creds)
+    except Exception as e:
+        print(f"[OAuth] Sign-in failed: {e}")
+        return _auth_error("failed")
+
+    email = profile["email"]
+    if not email:
+        return _auth_error("failed")
+    if cfg.ALLOWED_EMAILS and email not in cfg.ALLOWED_EMAILS:
+        return _auth_error("not_allowed")
+
+    save_token(email, json.loads(creds.to_json()))
+    update_user(email, lambda u: u.update({"name": profile["name"] or u.get("name", ""), "picture": profile["picture"], "last_login": time.time()}))
+
+    session.clear()
+    session.permanent = True
+    session["user_id"] = email
+    return redirect("/")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect("/")
+
+
+# ======================================================================
+# Helpers
+# ======================================================================
+def api(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        email = session.get("user_id")
+        if not email:
+            return jsonify(status="error", code="auth", message="Please sign in with Google."), 401
+        if request.method != "GET" and request.headers.get("X-Requested-With") != "zola":
+            return jsonify(status="error", message="Bad request."), 400
+        try:
+            return fn(email, *args, **kwargs)
+        except zagent.NeedsReauth:
+            return jsonify(status="error", code="reauth", message="Your Google access expired. Please sign in again."), 401
+        except Exception as e:
+            print(f"[API] {request.path} failed for {email}: {e!r}")
+            text = str(e).lower()
+            if "rate limit" in text or "429" in text:
+                msg = "Zola's AI provider is busy right now (rate limit). Please try again in a minute."
+            elif "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
+                msg = "The AI model Zola is set to use isn't available. Check GROQ_MODEL in the server settings."
+            else:
+                msg = "Something went wrong on Zola's side. Please try again."
+            return jsonify(status="error", message=msg), 500
+
+    return wrapper
+
+
+def _chats(email):
+    return store.get(f"chats:{email}", []) or []
+
+
+def _touch_chat(email, chat_id, first_message):
+    return touch_chat(email, chat_id, first_message or "New chat")
+
+
+def _first_name(user, email):
+    return (user.get("name") or email.split("@")[0]).strip().split(" ")[0]
+
+
+# ======================================================================
+# Pages & API
+# ======================================================================
+@app.route("/")
+def index():
+    return render_template("index.html", v=ASSET_VERSION)
+
+
+@app.route("/healthz")
+def healthz():
+    return "ok", 200
+
+
+@app.route("/sw.js")
+def service_worker():
+    # Served from the site root so it can show notifications for the whole app
+    resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript", max_age=0)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    return send_from_directory(app.static_folder, "manifest.webmanifest", mimetype="application/manifest+json")
+
+
+@app.route("/api/me")
+def api_me():
+    email = session.get("user_id")
+    if not email or not get_token(email):
+        session.pop("user_id", None)
+        return jsonify(authenticated=False)
+    user = get_user(email)
+    return jsonify(
+        authenticated=True,
+        email=email,
+        name=user.get("name") or email,
+        first_name=_first_name(user, email),
+        picture=user.get("picture", ""),
+        timezone=user.get("timezone") or cfg.DEFAULT_TIMEZONE,
+        settings=user_settings(email, user),
+    )
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+@api
+def api_settings(email):
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        changes = {}
+        if data.get("email_alerts") in cfg.EMAIL_ALERT_MODES:
+            changes["email_alerts"] = data["email_alerts"]
+        if isinstance(data.get("alert_criteria"), str):
+            changes["alert_criteria"] = data["alert_criteria"].strip()[:1000]
+        if isinstance(data.get("voice"), str) and zola_voice.valid_voice(data["voice"]):
+            changes["voice"] = data["voice"]
+        if isinstance(data.get("phone"), str):
+            phone = re.sub(r"[\s\-()]", "", data["phone"])
+            if phone.startswith("0") and len(phone) == 11:  # Nigerian local format 080... -> +23480...
+                phone = "+234" + phone[1:]
+            if phone and not zola_calls.valid_phone(phone):
+                return jsonify(status="error", message="Enter your number with country code, like +2348012345678."), 400
+            changes["phone"] = phone
+        for flag in ("call_urgent", "whatsapp_alerts"):
+            if isinstance(data.get(flag), bool):
+                changes[flag] = data[flag]
+        for key in ("quiet_start", "quiet_end"):
+            if isinstance(data.get(key), str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d|", data[key]):
+                changes[key] = data[key]
+        if "voice_rate" in data:
+            try:
+                changes["voice_rate"] = max(-30, min(30, int(data["voice_rate"])))
+            except (TypeError, ValueError):
+                pass
+        settings = save_settings(email, changes)
+    else:
+        settings = user_settings(email)
+    return jsonify(status="success", settings=settings, voices=zola_voice.voices(),
+                   capabilities={"calls": zola_calls.configured(), "whatsapp": zola_whatsapp.configured()})
+
+
+@app.route("/api/contact/test", methods=["POST"])
+@api
+def api_contact_test(email):
+    channel = (request.get_json(silent=True) or {}).get("channel")
+    if channel == "call":
+        msg = zola_calls.place_call(email, "This is a test call. Calls from me are working.", reason="Test", respect_quiet=False)
+    elif channel == "whatsapp":
+        msg = zola_whatsapp.send(email, "Test", "WhatsApp alerts from Zola are working.")
+    else:
+        return jsonify(status="error", message="channel must be call or whatsapp"), 400
+    ok = msg in ("Calling now.", "Sent on WhatsApp.")
+    return jsonify(status="success" if ok else "error", message=msg)
+
+
+# ---------------------------------------------------------------- routines
+@app.route("/api/routines", methods=["GET", "POST"])
+@api
+def api_routines(email):
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        try:
+            zola_routines.create(email, d.get("title", ""), d.get("instruction", ""), d.get("time", ""),
+                                 d.get("days", []), d.get("deliver", ["app"]))
+        except ValueError as e:
+            return jsonify(status="error", message=str(e)), 400
+    items = [{**r, "schedule": zola_routines.describe(r)} for r in zola_routines.list_routines(email)]
+    return jsonify(status="success", routines=items, templates=zola_routines.TEMPLATES)
+
+
+@app.route("/api/routines/<routine_id>", methods=["POST", "DELETE"])
+@api
+def api_routine(email, routine_id):
+    if request.method == "DELETE":
+        zola_routines.delete(email, routine_id)
+        return jsonify(status="success")
+    try:
+        r = zola_routines.update(email, routine_id, request.get_json(silent=True) or {})
+    except (ValueError, KeyError) as e:
+        return jsonify(status="error", message=str(e).strip("'")), 400
+    return jsonify(status="success", routine={**r, "schedule": zola_routines.describe(r)})
+
+
+@app.route("/api/routines/<routine_id>/run", methods=["POST"])
+@api
+def api_routine_run(email, routine_id):
+    r = next((x for x in zola_routines.list_routines(email) if x["id"] == routine_id), None)
+    if not r:
+        return jsonify(status="error", message="Routine not found."), 404
+    zola_routines.run_in_background(email, r)
+    return jsonify(status="success", chat_id=r["chat_id"])
+
+
+# ---------------------------------------------------------------- early-access waitlist (from the landing page)
+_WAITLIST_HITS: dict[str, list[float]] = {}
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _cors(resp):
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    if origin and (not cfg.LANDING_ORIGINS or origin in cfg.LANDING_ORIGINS):
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        resp.headers["Access-Control-Max-Age"] = "86400"
+    return resp
+
+
+@app.route("/api/waitlist", methods=["POST", "OPTIONS"])
+def api_waitlist():
+    if request.method == "OPTIONS":
+        return _cors(Response(status=204))
+    ip = (request.access_route[0] if request.access_route else request.remote_addr) or "?"
+    now = time.time()
+    hits = [t for t in _WAITLIST_HITS.get(ip, []) if now - t < 3600]
+    if len(hits) >= 5:
+        return _cors(jsonify(status="error", message="Too many tries from this network. Please try again later.")), 429
+    _WAITLIST_HITS[ip] = hits + [now]
+
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email") or "").strip().lower()[:200]
+    name = re.sub(r"\s+", " ", str(data.get("name") or "")).strip()[:80]
+    if not EMAIL_RE.match(email):
+        return _cors(jsonify(status="error", message="Enter an email address like you@example.com.")), 400
+
+    def _add(items):
+        if any(x.get("email") == email for x in items):
+            return False
+        items.append({"email": email, "name": name, "source": str(data.get("source") or "")[:40], "joined_at": now})
+        return True
+
+    added = store.update("waitlist", [], _add)
+    if added:
+        from zola_engine import notify
+
+        for admin in cfg.ADMIN_EMAILS:
+            try:
+                notify(admin, "Early access", f"{name + ' (' + email + ')' if name else email} joined the waitlist", "waitlist", whatsapp=False)
+            except Exception as e:
+                print(f"[Waitlist] Couldn't notify {admin}: {e}")
+    return _cors(jsonify(status="success", already=not added))
+
+
+# ---------------------------------------------------------------- Twilio voice webhooks
+def _twilio_ok() -> bool:
+    url = cfg.PUBLIC_BASE_URL + request.path + (("?" + request.query_string.decode()) if request.query_string else "")
+    return zola_calls.valid_signature(url, request.form.to_dict(), request.headers.get("X-Twilio-Signature", ""))
+
+
+def _xml(body):
+    return Response(body, mimetype="text/xml")
+
+
+@app.route("/twilio/voice", methods=["POST"])
+def twilio_voice():
+    if not _twilio_ok():
+        return "Forbidden", 403
+    return _xml(zola_calls.voice_start(request.args.get("call", "")))
+
+
+@app.route("/twilio/heard", methods=["POST"])
+def twilio_heard():
+    if not _twilio_ok():
+        return "Forbidden", 403
+    return _xml(zola_calls.heard(request.args.get("call", ""), request.form.get("SpeechResult", "")))
+
+
+@app.route("/twilio/answer", methods=["POST"])
+def twilio_answer():
+    if not _twilio_ok():
+        return "Forbidden", 403
+    return _xml(zola_calls.answer(request.args.get("call", ""), request.args.get("job", "")))
+
+
+@app.route("/twilio/audio/<audio_id>.mp3")
+def twilio_audio(audio_id):
+    data = zola_calls.audio(audio_id)
+    if data is None:
+        return "Not found", 404
+    return Response(data, mimetype="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/tts", methods=["POST"])
+@api
+def api_tts(email):
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "")[:4000]
+    s = user_settings(email)
+    voice = str(data.get("voice") or s["voice"])
+    rate = data.get("rate", s["voice_rate"])
+    try:
+        audio = zola_voice.synthesize(text, voice, rate)
+    except Exception as e:
+        print(f"[Voice] TTS failed: {e!r}")
+        return jsonify(status="error", code="tts", message="The AI voice isn't available right now."), 503
+    return Response(audio, mimetype="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/push/key")
+@api
+def api_push_key(email):
+    return jsonify(status="success", public_key=zola_push.vapid_keys()["public"])
+
+
+@app.route("/api/push/subscribe", methods=["POST"])
+@api
+def api_push_subscribe(email):
+    try:
+        count = zola_push.subscribe(email, (request.get_json(silent=True) or {}).get("subscription") or {})
+    except ValueError as e:
+        return jsonify(status="error", message=str(e)), 400
+    return jsonify(status="success", devices=count)
+
+
+@app.route("/api/push/unsubscribe", methods=["POST"])
+@api
+def api_push_unsubscribe(email):
+    zola_push.unsubscribe(email, str((request.get_json(silent=True) or {}).get("endpoint") or ""))
+    return jsonify(status="success")
+
+
+@app.route("/api/push/test", methods=["POST"])
+@api
+def api_push_test(email):
+    first = _first_name(get_user(email), email)
+    note = add_notification(email, "Test", f"Hi {first}, notifications are working.", "info")
+    sent = zola_push.send(email, "Zola · Test", f"Hi {first}, notifications are working on this device.", "/", note["id"])
+    return jsonify(status="success", delivered=sent)
+
+
+@app.route("/api/chat", methods=["POST"])
+@api
+def api_chat(email):
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("message") or "").strip()[:8000]
+    attachment = data.get("attachment") if isinstance(data.get("attachment"), dict) else None
+    if not text and not attachment:
+        return jsonify(status="error", message="Type a message or attach a file."), 400
+
+    tz_name = str(data.get("timezone") or "")
+    if tz_name and tz_name != get_user(email).get("timezone"):
+        try:
+            ZoneInfo(tz_name)  # raises if the browser sent something invalid
+            update_user(email, lambda u: u.update({"timezone": tz_name}))
+        except Exception:
+            pass
+
+    chat_id = str(data.get("chat_id") or "")
+    if not CHAT_ID_RE.match(chat_id):
+        chat_id = "c" + uuid.uuid4().hex[:16]
+    chat = _touch_chat(email, chat_id, text or f"📎 {attachment.get('name', 'File')}")
+
+    result = zagent.run_chat(email, chat_id, text, attachment)
+    return jsonify(status="success", chat_id=chat_id, chat=chat, response=result["response"], actions=result["actions"])
+
+
+@app.route("/api/chats")
+@api
+def api_chats(email):
+    chats = sorted(_chats(email), key=lambda c: c.get("updated_at", 0), reverse=True)
+    return jsonify(status="success", chats=chats[:100])
+
+
+@app.route("/api/chats/<chat_id>", methods=["GET", "DELETE"])
+@api
+def api_chat_detail(email, chat_id):
+    if not CHAT_ID_RE.match(chat_id):
+        return jsonify(status="error", message="Unknown chat."), 404
+    if request.method == "DELETE":
+        def _rm(chats):
+            chats[:] = [c for c in chats if c["id"] != chat_id]
+
+        store.update(f"chats:{email}", [], _rm)
+        zagent.delete_chat_history(email, chat_id)
+        return jsonify(status="success")
+    chat = next((c for c in _chats(email) if c["id"] == chat_id), None)
+    if not chat:
+        return jsonify(status="error", message="Unknown chat."), 404
+    return jsonify(
+        status="success",
+        chat=chat,
+        messages=zagent.chat_history(email, chat_id),
+        actions=zagent.pending_actions_for_chat(email, chat_id),
+    )
+
+
+@app.route("/api/actions/<action_id>", methods=["POST"])
+@api
+def api_action(email, action_id):
+    decision = (request.get_json(silent=True) or {}).get("decision")
+    if decision not in ("confirm", "cancel"):
+        return jsonify(status="error", message="decision must be confirm or cancel"), 400
+    out = zagent.execute_action(email, action_id, decision)
+    if not out["ok"]:
+        return jsonify(status="error", message=out["message"])
+    return jsonify(status=out["status"], message=out["message"])
+
+
+@app.route("/api/notifications", methods=["GET"])
+@api
+def api_notifications(email):
+    items = store.get(f"notifs:{email}", []) or []
+    return jsonify(status="success", notifications=[n for n in items if not n.get("read")][-30:])
+
+
+@app.route("/api/notifications/read", methods=["POST"])
+@api
+def api_notifications_read(email):
+    ids = set((request.get_json(silent=True) or {}).get("ids") or [])
+
+    def _mark(items):
+        for n in items:
+            if not ids or n["id"] in ids:
+                n["read"] = True
+
+    store.update(f"notifs:{email}", [], _mark)
+    return jsonify(status="success")
+
+
+@app.route("/api/devices", methods=["POST"])
+@api
+def api_devices(email):
+    """Register a Firebase Cloud Messaging token (for a future mobile app / web push)."""
+    token = str((request.get_json(silent=True) or {}).get("token") or "").strip()
+    if not token or len(token) > 4096:
+        return jsonify(status="error", message="Missing token."), 400
+
+    def _add(u):
+        tokens = [t for t in u.get("fcm_tokens", []) if t != token]
+        u["fcm_tokens"] = (tokens + [token])[-5:]
+
+    update_user(email, _add)
+    return jsonify(status="success")
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify(status="error", message=f"That file is too big. The limit is {cfg.MAX_UPLOAD_MB} MB."), 413
+
+
+if __name__ == "__main__":
+    port = int(os.getenv("PORT", "5000"))
+    print(f"Zola running on http://127.0.0.1:{port}")
+    app.run(host=os.getenv("HOST", "0.0.0.0"), port=port, debug=False, threaded=True)
