@@ -27,75 +27,168 @@ from typing import Any, Callable
 from zola_config import DATABASE_URL
 
 _pg_pool = None
-_POOL_WAIT = 6  # seconds to wait for the pool before using a direct connection
+
+# Every connection Zola opens gets these limits, so a stuck query or lock can
+# never hold a connection forever (the cause of earlier "PoolTimeout" errors).
+_SESSION_SETUP = (
+    "SET statement_timeout = '30s'",
+    "SET lock_timeout = '10s'",
+    "SET idle_in_transaction_session_timeout = '60s'",
+)
 
 
 def _make_pool_class():
-    from psycopg_pool import ConnectionPool, PoolTimeout
+    from psycopg_pool import ConnectionPool
 
-    class ResilientPool(ConnectionPool):
-        """A normal pool, except it never leaves Zola stuck.
+    class SimplePool(ConnectionPool):
+        """A small, see-through connection pool.
 
-        If the pool can't hand over a connection within a few seconds, this
-        opens a direct connection for that one job instead, and skips the pool
-        for a while (1, 2, 4... up to 10 minutes) before trying it again.
-        LangGraph's checkpointer accepts it because it is still a ConnectionPool.
+        It never waits: it reuses an idle connection if one is healthy, and
+        otherwise opens a new one. Connections idle for too long, broken, or
+        left mid-transaction are thrown away. It subclasses ConnectionPool only
+        so LangGraph's checkpointer accepts it; psycopg_pool's own machinery
+        (background threads, waiting queue) is never started.
         """
 
-        _bypass_until = 0.0
-        _fails = 0
-        direct_uses = 0
+        def __init__(self, conninfo: str, kwargs: dict, keep: int = 4, max_idle: float = 240):
+            super().__init__(conninfo, kwargs=kwargs, min_size=1, max_size=max(1, keep), open=False)
+            self._idle: list = []  # (connection, last used)
+            self._lock = threading.Lock()
+            self._keep, self._max_idle = keep, max_idle
+            self.counts = {"opened": 0, "reused": 0, "discarded": 0, "in_use": 0, "errors": 0}
+
+        def _new(self):
+            import psycopg
+
+            try:
+                conn = psycopg.connect(self.conninfo, **self.kwargs)
+                for stmt in _SESSION_SETUP:
+                    conn.execute(stmt)
+            except Exception:
+                self.counts["errors"] += 1
+                raise
+            self.counts["opened"] += 1
+            return conn
+
+        def _discard(self, conn):
+            self.counts["discarded"] += 1
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        def _take(self):
+            now = time.monotonic()
+            while True:
+                with self._lock:
+                    item = self._idle.pop() if self._idle else None
+                if item is None:
+                    return self._new()
+                conn, last = item
+                if conn.closed or getattr(conn, "broken", False) or now - last > self._max_idle:
+                    self._discard(conn)
+                    continue
+                if now - last > 45:  # quiet for a while: make sure it still works
+                    try:
+                        conn.execute("SELECT 1")
+                    except Exception:
+                        self._discard(conn)
+                        continue
+                self.counts["reused"] += 1
+                return conn
+
+        def _give_back(self, conn):
+            from psycopg.pq import TransactionStatus
+
+            if conn.closed or getattr(conn, "broken", False):
+                self._discard(conn)
+                return
+            if conn.info.transaction_status != TransactionStatus.IDLE:
+                try:
+                    conn.rollback()
+                except Exception:
+                    self._discard(conn)
+                    return
+            with self._lock:
+                if len(self._idle) < self._keep:
+                    self._idle.append((conn, time.monotonic()))
+                    return
+            self._discard(conn)
 
         @contextmanager
         def connection(self, timeout=None):
-            if time.monotonic() >= self._bypass_until:
-                cm = super().connection(timeout=timeout if timeout is not None else _POOL_WAIT)
-                try:
-                    conn = cm.__enter__()
-                except PoolTimeout:
-                    self._fails += 1
-                    pause = min(600, 60 * 2 ** (self._fails - 1))
-                    self._bypass_until = time.monotonic() + pause
-                    print(f"[Storage] Pool didn't hand over a connection; using direct connections for {pause}s. Stats: {self.get_stats()}")
-                else:
-                    self._fails = 0
-                    try:
-                        yield conn
-                    except BaseException:
-                        if not cm.__exit__(*sys.exc_info()):
-                            raise
-                    else:
-                        cm.__exit__(None, None, None)
-                    return
-            import psycopg
-
-            self.direct_uses += 1
-            with psycopg.connect(self.conninfo, **self.kwargs) as conn:
+            conn = self._take()
+            self.counts["in_use"] += 1
+            try:
                 yield conn
+            finally:
+                self.counts["in_use"] -= 1
+                self._give_back(conn)
 
-        def bypassed_for(self) -> int:
-            return max(0, int(self._bypass_until - time.monotonic()))
+        def get_stats(self) -> dict:
+            with self._lock:
+                idle = len(self._idle)
+            return {**self.counts, "idle": idle}
 
-    return ResilientPool
+        def close(self, timeout: float = 5.0):
+            with self._lock:
+                idle, self._idle = self._idle, []
+            for conn, _ in idle:
+                self._discard(conn)
+
+    return SimplePool
 
 
 def pg_pool():
-    """Shared psycopg connection pool (also used by the LangGraph checkpointer)."""
+    """Shared connection pool (also used by the LangGraph checkpointer)."""
     global _pg_pool
     if _pg_pool is None and DATABASE_URL:
         from psycopg.rows import dict_row
 
         _pg_pool = _make_pool_class()(
-            conninfo=DATABASE_URL,
-            min_size=1,
-            max_size=int(os.getenv("ZOLA_DB_POOL_SIZE", "5")),
+            DATABASE_URL,
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10},
-            max_idle=240,  # Supabase's pooler drops idle connections; recycle ours first
-            max_lifetime=1800,
-            timeout=20,
-            open=True,
+            keep=int(os.getenv("ZOLA_DB_POOL_SIZE", "4")),
         )
+        threading.Thread(target=_janitor, daemon=True, name="db-janitor").start()
     return _pg_pool
+
+
+def end_stuck_sessions() -> list[str]:
+    """Ends Zola's own database sessions that are stuck (open transaction left
+    hanging, or a query running for minutes). They hold row locks that make
+    every later save on the same rows wait. Returns a description of each."""
+    if not DATABASE_URL:
+        return []
+    import psycopg
+
+    ended = []
+    with psycopg.connect(DATABASE_URL, autocommit=True, prepare_threshold=0, connect_timeout=10) as conn:
+        rows = conn.execute(
+            "SELECT pid, state, extract(epoch FROM now() - coalesce(state_change, query_start))::int AS secs "
+            "FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid() "
+            "AND datname = current_database() AND ("
+            " (state LIKE 'idle in transaction%%' AND now() - state_change > interval '2 minutes')"
+            " OR (state = 'active' AND now() - query_start > interval '3 minutes'))"
+        ).fetchall()
+        for pid, state, secs in rows:
+            try:
+                conn.execute("SELECT pg_terminate_backend(%s)", (pid,))
+                ended.append(f"{state} for {secs // 60} min")
+            except Exception as e:
+                print(f"[Storage] Couldn't end stuck session {pid}: {e!r}")
+    if ended:
+        print(f"[Storage] Ended {len(ended)} stuck database session(s): {ended}")
+    return ended
+
+
+def _janitor():
+    while True:
+        try:
+            end_stuck_sessions()
+        except Exception as e:
+            print(f"[Storage] Stuck-session check failed: {e!r}")
+        time.sleep(600)
 
 
 def db_diagnose() -> list[tuple[bool, str, str]]:
@@ -145,23 +238,22 @@ def db_diagnose() -> list[tuple[bool, str, str]]:
         rows.append((False, "Fresh connection", f"{hint} Supabase said: {text[:240]}"))
 
     if _pg_pool is not None:
-        from psycopg_pool import ConnectionPool
-
         t0 = time.monotonic()
         try:
-            with ConnectionPool.connection(_pg_pool, timeout=5) as conn:
+            with _pg_pool.connection() as conn:
                 conn.execute("SELECT 1")
-            rows.append((True, "Pool hand-off", f"the pool hands out connections ({(time.monotonic() - t0) * 1000:.0f} ms)"))
+            rows.append((True, "Pool hand-off", f"works ({(time.monotonic() - t0) * 1000:.0f} ms)"))
         except Exception as e:
-            rows.append((False, "Pool hand-off", f"the pool is stuck ({type(e).__name__}). Zola works around it with direct "
-                         "connections, which is a little slower. Pin Python to 3.13 with the .python-version file."))
-        if _pg_pool.direct_uses:
-            rows.append((True, "Direct connections used", f"{_pg_pool.direct_uses} so far"
-                         + (f", pool skipped for another {_pg_pool.bypassed_for()}s" if _pg_pool.bypassed_for() else "")))
+            rows.append((False, "Pool hand-off", f"fails ({type(e).__name__}: {str(e)[:160]})"))
         st = _pg_pool.get_stats()
-        rows.append((st.get("connections_errors", 0) == 0, "Connection pool",
-                     f"{st.get('pool_size', 0)} open, {st.get('pool_available', 0)} free, "
-                     f"{st.get('requests_waiting', 0)} waiting, {st.get('connections_errors', 0)} failed attempts since start"))
+        rows.append((st["errors"] == 0, "Connection pool",
+                     f"{st['idle']} idle, {st['in_use']} in use, {st['opened']} opened, {st['reused']} reused, "
+                     f"{st['discarded']} recycled, {st['errors']} failed since start"))
+        try:
+            ended = end_stuck_sessions()
+            rows.append((True, "Stuck sessions", f"ended {len(ended)}: {', '.join(ended)}" if ended else "none"))
+        except Exception as e:
+            rows.append((False, "Stuck sessions", f"couldn't check ({type(e).__name__}: {str(e)[:120]})"))
     return rows
 
 
