@@ -57,6 +57,10 @@ ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
 ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5")
 
+# Optional: Deepgram speech recognition for voice input (much more accurate than the browser's).
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
+DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3")
+
 # ---- Web push (VAPID). Leave empty and Zola generates and stores a key pair itself.
 VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
 VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
@@ -66,7 +70,11 @@ EMAIL_ALERT_MODES = ("smart", "important", "all", "off")
 DEFAULT_SETTINGS = {
     "email_alerts": "smart", "alert_criteria": "", "voice": TTS_DEFAULT_VOICE, "voice_rate": 0,
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
+    "listen_lang": "",  # speech recognition accent for voice input; "" = pick from the browser and timezone
 }
+
+# Accents offered for voice input (browser speech recognition)
+LISTEN_LANGS = {"en-NG": "English (Nigeria)", "en-GB": "English (UK)", "en-US": "English (US)", "en-GH": "English (Ghana)", "en-KE": "English (Kenya)", "en-ZA": "English (South Africa)"}
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 

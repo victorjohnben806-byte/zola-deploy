@@ -64,6 +64,7 @@ Render → New → PostgreSQL. Copy its **Internal Database URL**.
 | `ZOLA_ADMIN_EMAILS` | optional | Your email: you're notified of each sign-up and can ask Zola "who's on the waitlist?" |
 | `ELEVENLABS_API_KEY` | optional | Adds a "Premium · ElevenLabs" voice. Without it, Zola uses free Microsoft neural voices |
 | `ELEVENLABS_VOICE_ID` | optional | Which ElevenLabs voice to use (default George, `JBFqnCBsd6RMkjVDRZzb`) |
+| `DEEPGRAM_API_KEY` | optional | Much more accurate voice input (Deepgram Nova-3). The key needs Member permissions. Without it, Zola uses the browser's own speech recognition |
 | `ZOLA_TTS_VOICE` | optional | Default free voice for new users (default `en-US-AvaMultilingualNeural`) |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | optional | Push notification keys. Leave empty: Zola generates and stores a pair automatically |
 | `LLM_VISION_MODEL` | optional | Model used to describe photos. Default `qwen/qwen3.8-27b`; run `check_models.py` to see what your key offers |

@@ -34,6 +34,7 @@ import zola_calls  # noqa: E402
 import zola_push  # noqa: E402
 import zola_routines  # noqa: E402
 import zola_whatsapp  # noqa: E402
+import zola_stt  # noqa: E402
 import zola_voice  # noqa: E402
 from zola_engine import start_engine  # noqa: E402
 
@@ -67,7 +68,7 @@ def security_headers(resp):
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob: https:; "
         "media-src 'self' blob:; "
-        "connect-src 'self'; "
+        "connect-src 'self' wss://api.deepgram.com; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
     return resp
@@ -298,6 +299,7 @@ def api_me():
         picture=user.get("picture", ""),
         timezone=user.get("timezone") or cfg.DEFAULT_TIMEZONE,
         settings=user_settings(email, user),
+        voice_input="deepgram" if zola_stt.configured() else "browser",
     )
 
 
@@ -326,6 +328,8 @@ def api_settings(email):
         for key in ("quiet_start", "quiet_end"):
             if isinstance(data.get(key), str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d|", data[key]):
                 changes[key] = data[key]
+        if data.get("listen_lang") in ("", *cfg.LISTEN_LANGS):
+            changes["listen_lang"] = data["listen_lang"]
         if "voice_rate" in data:
             try:
                 changes["voice_rate"] = max(-30, min(30, int(data["voice_rate"])))
@@ -334,7 +338,7 @@ def api_settings(email):
         settings = save_settings(email, changes)
     else:
         settings = user_settings(email)
-    return jsonify(status="success", settings=settings, voices=zola_voice.voices(),
+    return jsonify(status="success", settings=settings, voices=zola_voice.voices(), listen_langs=cfg.LISTEN_LANGS,
                    capabilities={"calls": zola_calls.configured(), "whatsapp": zola_whatsapp.configured()})
 
 
@@ -527,6 +531,34 @@ def demo_voice(n):
     return resp
 
 
+_stt_hits: dict[str, list[float]] = {}
+
+
+@app.route("/api/stt/token", methods=["POST"])
+@api
+def api_stt_token(email):
+    """A short-lived pass for the browser to stream voice to Deepgram (never the real key)."""
+    if not zola_stt.configured():
+        return jsonify(status="error", message="Deepgram isn't set up."), 404
+    now = time.time()
+    hits = [t for t in _stt_hits.get(email, []) if now - t < 3600]
+    if len(hits) >= 120:
+        return jsonify(status="error", message="Too many voice sessions this hour. Try again later."), 429
+    _stt_hits[email] = hits + [now]
+    try:
+        grant = zola_stt.grant_token()
+    except Exception as e:
+        print(f"[Voice] Deepgram token failed: {e!r}")
+        return jsonify(status="error", message="Voice recognition is unavailable right now."), 502
+    settings = user_settings(email)
+    user = get_user(email)
+    return jsonify(
+        status="success", token=grant["token"], url=zola_stt.LISTEN_URL, model=cfg.DEEPGRAM_MODEL,
+        language=zola_stt.language_for(settings.get("listen_lang") or "en-NG"),
+        keyterms=[t for t in {"Zola", _first_name(user, email)} if t],
+    )
+
+
 @app.route("/api/push/key")
 @api
 def api_push_key(email):
@@ -581,7 +613,8 @@ def api_chat(email):
         chat_id = "c" + uuid.uuid4().hex[:16]
     chat = _touch_chat(email, chat_id, text or f"📎 {attachment.get('name', 'File')}")
 
-    result = zagent.run_chat(email, chat_id, text, attachment)
+    channel = "live" if data.get("live") is True else "app"
+    result = zagent.run_chat(email, chat_id, text, attachment, channel=channel)
     return jsonify(status="success", chat_id=chat_id, chat=chat, response=result["response"], actions=result["actions"])
 
 
