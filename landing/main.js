@@ -168,54 +168,151 @@
     }
 
     // ---------------------------------------------------------------- voice demo (plays when asked)
+    // Zola's real voices come from the app (/demo-voice/N.mp3). If the app is
+    // asleep or unreachable, the browser's own voice reads the lines instead.
     const hud = $("#hud");
     const hudCore = makeCore($("#hud-canvas"), { cy: 0.38, r: 0.12 });
     const stateEl = $("#hud-state"), youEl = $("#hud-you"), zolaEl = $("#hud-zola"), playBtn = $("#hud-play");
+    const playLabel = playBtn.querySelector("span");
     const SCRIPT = [
-        { state: "listening", label: "Listening", you: "What does my afternoon look like?", zola: "", ms: 2600 },
-        { state: "thinking", label: "Processing", ms: 1500 },
-        { state: "speaking", label: "Speaking", zola: "You have a design review at 3 and a call with Ada at 4:30. Two emails need a reply before then.", ms: 5200 },
-        { state: "listening", label: "Listening", you: "Remind me about the review at 2:45.", zola: "", ms: 2400 },
-        { state: "thinking", label: "Processing", ms: 1100 },
-        { state: "speaking", label: "Speaking", zola: "Done. I'll remind you at 2:45.", ms: 2800 },
+        { state: "listening", label: "Listening", you: "What does my afternoon look like?", clip: 0, male: true, ms: 2600 },
+        { state: "thinking", label: "Processing", ms: 1300 },
+        { state: "speaking", label: "Speaking", zola: "You have a design review at 3, and a call with Ada at 4:30. Two emails need a reply before then.", clip: 1, ms: 5200 },
+        { state: "listening", label: "Listening", you: "Remind me about the review at 2:45.", clip: 2, male: true, ms: 2400 },
+        { state: "thinking", label: "Processing", ms: 1000 },
+        { state: "speaking", label: "Speaking", zola: "Done. I'll remind you at 2:45.", clip: 3, ms: 2800 },
     ];
-    let demoTimer = 0;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    let actx = null;
+    const buffers = {};
+    let loading = null;
+    function audioCtx() {
+        if (!actx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) actx = new AC();
+        }
+        return actx;
+    }
+    function loadClips() {
+        if (loading) return loading;
+        const c = audioCtx();
+        if (!c || !APP_URL) return (loading = Promise.resolve());
+        loading = Promise.all(SCRIPT.filter((s) => s.clip !== undefined).map((s) =>
+            fetch(`${APP_URL}/demo-voice/${s.clip}.mp3`)
+                .then((r) => (r.ok ? r.arrayBuffer() : null))
+                .then((ab) => ab && new Promise((res, rej) => c.decodeAudioData(ab, res, rej)))
+                .then((buf) => { if (buf) buffers[s.clip] = buf; })
+                .catch(() => {})
+        ));
+        return loading;
+    }
+    // Start fetching the voices a little before the demo scrolls into view.
+    new IntersectionObserver(([e], obs) => { if (e.isIntersecting) { loadClips(); obs.disconnect(); } }, { rootMargin: "800px" }).observe(hud);
+
+    let current = null; // what's playing now, so Stop can cut it off
+    function playClip(n) {
+        const buf = buffers[n];
+        if (!buf || !actx) return null;
+        return new Promise((resolve) => {
+            const src = actx.createBufferSource();
+            const an = actx.createAnalyser();
+            an.fftSize = 512;
+            src.buffer = buf;
+            src.connect(an);
+            an.connect(actx.destination);
+            const data = new Uint8Array(an.fftSize);
+            hudCore.level(() => {
+                an.getByteTimeDomainData(data);
+                let sum = 0;
+                for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
+                return Math.min(1, 0.12 + Math.sqrt(sum / data.length) * 3.2);
+            });
+            current = { stop: () => { try { src.stop(); } catch (_) { /* already stopped */ } } };
+            src.onended = () => { current = null; resolve(true); };
+            src.start();
+        });
+    }
+    function browserVoice(male) {
+        const list = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+        const en = list.filter((v) => /^en[-_]/i.test(v.lang));
+        const pick = (re) => en.find((v) => re.test(v.lang) && (male ? /male|man|guy|daniel|david|thomas/i.test(v.name) : !/male|man|guy|daniel|david|thomas/i.test(v.name)));
+        return pick(/NG/i) || pick(/GB/i) || pick(/US/i) || en[0] || null;
+    }
+    function speakBrowser(text, male) {
+        if (!("speechSynthesis" in window)) return null;
+        return new Promise((resolve) => {
+            const u = new SpeechSynthesisUtterance(text);
+            const v = browserVoice(male);
+            if (v) u.voice = v;
+            u.rate = 1.02;
+            let done = false;
+            const finish = () => { if (!done) { done = true; current = null; resolve(true); } };
+            u.onend = u.onerror = finish;
+            current = { stop: () => { speechSynthesis.cancel(); finish(); } };
+            hudCore.level((t) => 0.35 + 0.3 * Math.abs(Math.sin(t * 7) * Math.sin(t * 2.3)));
+            speechSynthesis.speak(u);
+            setTimeout(finish, 14000);
+        });
+    }
+    function speakStep(step) {
+        const text = step.you || step.zola;
+        return playClip(step.clip) || speakBrowser(text, step.male) || wait(step.ms);
+    }
+
     function setHud(step) {
         hud.dataset.state = step.state;
         stateEl.textContent = step.label;
         if (step.you !== undefined) youEl.textContent = step.you ? `“${step.you}”` : "";
-        if (step.zola !== undefined) typeOut(step.zola);
+        if (step.state === "listening") zolaEl.textContent = "";
+        if (step.zola !== undefined) typeOut(step.zola, step.clip !== undefined && buffers[step.clip] ? buffers[step.clip].duration * 1000 : step.ms);
         hudCore.tint(step.state === "thinking" ? AMBER : CYAN);
         hudCore.speed(step.state === "thinking" ? 3 : step.state === "speaking" ? 1.5 : 1);
-        hudCore.level(step.state === "speaking" ? (t) => 0.35 + 0.3 * Math.abs(Math.sin(t * 7) * Math.sin(t * 2.3))
-            : step.state === "listening" ? (t) => 0.15 + 0.15 * Math.abs(Math.sin(t * 5)) : null);
+        hudCore.level(step.state === "listening" ? (t) => 0.15 + 0.15 * Math.abs(Math.sin(t * 5)) : null);
     }
-    function typeOut(text) {
+    function typeOut(text, duration) {
         clearInterval(typeOut.timer);
         if (reduceMotion || !text) { zolaEl.textContent = text; return; }
         let i = 0;
         zolaEl.textContent = "";
-        typeOut.timer = setInterval(() => { zolaEl.textContent = text.slice(0, ++i); if (i >= text.length) clearInterval(typeOut.timer); }, 28);
+        const every = Math.max(16, Math.min(70, (duration * 0.9) / text.length));
+        typeOut.timer = setInterval(() => { zolaEl.textContent = text.slice(0, ++i); if (i >= text.length) clearInterval(typeOut.timer); }, every);
     }
-    function playDemo() {
-        clearTimeout(demoTimer);
-        playBtn.disabled = true;
-        playBtn.querySelector("span").textContent = "Playing";
-        let i = 0;
-        const next = () => {
-            if (i >= SCRIPT.length) {
-                setHud({ state: "standby", label: "Standby" });
-                playBtn.disabled = false;
-                playBtn.querySelector("span").textContent = "Play it again";
-                return;
-            }
-            const step = SCRIPT[i++];
+
+    let run = 0; // bumps on every start/stop so an old run quits quietly
+    function stopDemo() {
+        run++;
+        if (current) current.stop();
+        if (window.speechSynthesis) speechSynthesis.cancel();
+        clearInterval(typeOut.timer);
+        setHud({ state: "standby", label: "Standby" });
+        playBtn.classList.remove("playing");
+        playLabel.textContent = "Play it again";
+    }
+    async function playDemo() {
+        const me = ++run;
+        // Both of these must be unlocked inside the tap, or iPhones stay silent.
+        const c = audioCtx();
+        if (c && c.state === "suspended") c.resume().catch(() => {});
+        if (window.speechSynthesis) speechSynthesis.cancel();
+        playBtn.classList.add("playing");
+        playLabel.textContent = "Loading voice…";
+        await Promise.race([loadClips(), wait(Object.keys(buffers).length ? 0 : 6000)]);
+        if (me !== run) return;
+        playLabel.textContent = "Stop";
+        for (const step of SCRIPT) {
+            if (me !== run) return;
             setHud(step);
-            demoTimer = setTimeout(next, step.ms);
-        };
-        next();
+            if (step.state === "thinking") await wait(step.ms);
+            else {
+                if (step.state === "listening") await wait(350);
+                await speakStep(step);
+                await wait(step.state === "listening" ? 250 : 500);
+            }
+        }
+        if (me === run) stopDemo();
     }
-    playBtn.addEventListener("click", playDemo);
+    playBtn.addEventListener("click", () => (playBtn.classList.contains("playing") ? stopDemo() : playDemo()));
 
     // ---------------------------------------------------------------- early-access form
     const form = $("#join-form"), emailInput = $("#join-email"), nameInput = $("#join-name");

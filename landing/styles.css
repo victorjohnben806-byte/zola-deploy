@@ -297,3 +297,4 @@ details[open] p { animation: fadeIn .3s ease both; }
     *, *::before, *::after { animation-duration: .001s !important; animation-delay: 0s !important; transition-duration: .001s !important; }
     .call-wave i { animation: none !important; height: 50%; }
 }
+.hud-play.playing .ic { display: none; }
