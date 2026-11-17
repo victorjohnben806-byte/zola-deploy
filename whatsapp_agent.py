@@ -255,15 +255,14 @@ def setup_check():
             row(False, "Database check", f"couldn't run ({type(e).__name__})")
         try:
             store.get("meta:legacy_migrated")
-            row(True, "DATABASE_URL", "connected to Postgres")
+            row(True, "Database reading", "Zola can read its data")
         except Exception as e:
-            row(False, "DATABASE_URL", f"can't connect ({type(e).__name__}). Check the password in the Supabase connection string.")
+            row(False, "Database reading", f"fails ({type(e).__name__}: {str(e)[:160]})")
         try:
             store.update("meta:setup_check", {}, lambda v: v.update({"last": time.time()}))
             row(True, "Database saving", "Zola can save sign-ins and settings")
         except Exception as e:
-            row(False, "Database saving", f"reading works but saving fails ({type(e).__name__}: {str(e)[:160]}). "
-                "In Supabase, use the Session pooler connection string (port 5432).")
+            row(False, "Database saving", f"fails ({type(e).__name__}: {str(e)[:160]})")
     else:
         row(False, "DATABASE_URL", "not set - data is wiped on every redeploy")
     row(True, "Allowed sign-ins", ", ".join(sorted(cfg.ALLOWED_EMAILS)) if cfg.ALLOWED_EMAILS else "anyone with a Google account (who is a test user in Google Cloud)")

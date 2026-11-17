@@ -15,6 +15,8 @@ Data is kept as JSON documents under string keys:
     seen:<email>          Gmail message ids already alerted on
 """
 import copy
+import sys
+from contextlib import contextmanager
 import json
 import os
 import sqlite3
@@ -25,6 +27,56 @@ from typing import Any, Callable
 from zola_config import DATABASE_URL
 
 _pg_pool = None
+_POOL_WAIT = 6  # seconds to wait for the pool before using a direct connection
+
+
+def _make_pool_class():
+    from psycopg_pool import ConnectionPool, PoolTimeout
+
+    class ResilientPool(ConnectionPool):
+        """A normal pool, except it never leaves Zola stuck.
+
+        If the pool can't hand over a connection within a few seconds, this
+        opens a direct connection for that one job instead, and skips the pool
+        for a while (1, 2, 4... up to 10 minutes) before trying it again.
+        LangGraph's checkpointer accepts it because it is still a ConnectionPool.
+        """
+
+        _bypass_until = 0.0
+        _fails = 0
+        direct_uses = 0
+
+        @contextmanager
+        def connection(self, timeout=None):
+            if time.monotonic() >= self._bypass_until:
+                cm = super().connection(timeout=timeout if timeout is not None else _POOL_WAIT)
+                try:
+                    conn = cm.__enter__()
+                except PoolTimeout:
+                    self._fails += 1
+                    pause = min(600, 60 * 2 ** (self._fails - 1))
+                    self._bypass_until = time.monotonic() + pause
+                    print(f"[Storage] Pool didn't hand over a connection; using direct connections for {pause}s. Stats: {self.get_stats()}")
+                else:
+                    self._fails = 0
+                    try:
+                        yield conn
+                    except BaseException:
+                        if not cm.__exit__(*sys.exc_info()):
+                            raise
+                    else:
+                        cm.__exit__(None, None, None)
+                    return
+            import psycopg
+
+            self.direct_uses += 1
+            with psycopg.connect(self.conninfo, **self.kwargs) as conn:
+                yield conn
+
+        def bypassed_for(self) -> int:
+            return max(0, int(self._bypass_until - time.monotonic()))
+
+    return ResilientPool
 
 
 def pg_pool():
@@ -32,14 +84,12 @@ def pg_pool():
     global _pg_pool
     if _pg_pool is None and DATABASE_URL:
         from psycopg.rows import dict_row
-        from psycopg_pool import ConnectionPool
 
-        _pg_pool = ConnectionPool(
+        _pg_pool = _make_pool_class()(
             conninfo=DATABASE_URL,
             min_size=1,
             max_size=int(os.getenv("ZOLA_DB_POOL_SIZE", "5")),
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10},
-            check=ConnectionPool.check_connection,
             max_idle=240,  # Supabase's pooler drops idle connections; recycle ours first
             max_lifetime=1800,
             timeout=20,
@@ -95,6 +145,19 @@ def db_diagnose() -> list[tuple[bool, str, str]]:
         rows.append((False, "Fresh connection", f"{hint} Supabase said: {text[:240]}"))
 
     if _pg_pool is not None:
+        from psycopg_pool import ConnectionPool
+
+        t0 = time.monotonic()
+        try:
+            with ConnectionPool.connection(_pg_pool, timeout=5) as conn:
+                conn.execute("SELECT 1")
+            rows.append((True, "Pool hand-off", f"the pool hands out connections ({(time.monotonic() - t0) * 1000:.0f} ms)"))
+        except Exception as e:
+            rows.append((False, "Pool hand-off", f"the pool is stuck ({type(e).__name__}). Zola works around it with direct "
+                         "connections, which is a little slower. Pin Python to 3.13 with the .python-version file."))
+        if _pg_pool.direct_uses:
+            rows.append((True, "Direct connections used", f"{_pg_pool.direct_uses} so far"
+                         + (f", pool skipped for another {_pg_pool.bypassed_for()}s" if _pg_pool.bypassed_for() else "")))
         st = _pg_pool.get_stats()
         rows.append((st.get("connections_errors", 0) == 0, "Connection pool",
                      f"{st.get('pool_size', 0)} open, {st.get('pool_available', 0)} free, "
