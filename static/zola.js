@@ -86,8 +86,10 @@
                 expired: "That sign-in link expired. Please try again.",
                 failed: "Google sign-in didn't complete. Please try again.",
                 not_allowed: "This Google account isn't on Zola's access list.",
+                setup: "Sign-in isn't set up correctly on the server yet.",
             };
-            showAuth(authError ? messages[authError] || messages.failed : "");
+            const detail = params.get("detail");
+            showAuth(authError ? detail || messages[authError] || messages.failed : "");
             return;
         }
         state.me = me;
