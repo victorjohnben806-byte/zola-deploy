@@ -246,6 +246,13 @@ def setup_check():
         row(False, "GOOGLE_CLIENT_SECRETS_JSON", str(e))
     row(True, "Redirect URL to add in Google Cloud Console", _redirect_uri())
     if cfg.DATABASE_URL:
+        from zola_storage import db_diagnose
+
+        try:
+            for ok, name, note in db_diagnose():
+                row(ok, name, note)
+        except Exception as e:
+            row(False, "Database check", f"couldn't run ({type(e).__name__})")
         try:
             store.get("meta:legacy_migrated")
             row(True, "DATABASE_URL", "connected to Postgres")

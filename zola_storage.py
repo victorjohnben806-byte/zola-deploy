@@ -37,12 +37,69 @@ def pg_pool():
         _pg_pool = ConnectionPool(
             conninfo=DATABASE_URL,
             min_size=1,
-            max_size=int(os.getenv("ZOLA_DB_POOL_SIZE", "8")),
-            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            max_size=int(os.getenv("ZOLA_DB_POOL_SIZE", "5")),
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10},
             check=ConnectionPool.check_connection,
+            max_idle=240,  # Supabase's pooler drops idle connections; recycle ours first
+            max_lifetime=1800,
+            timeout=20,
             open=True,
         )
     return _pg_pool
+
+
+def db_diagnose() -> list[tuple[bool, str, str]]:
+    """Plain-language database checks for /setup-check. Never shows the password."""
+    from urllib.parse import urlparse
+
+    rows = []
+    u = urlparse(DATABASE_URL)
+    host, port, user = u.hostname or "?", u.port or 5432, u.username or "?"
+    kind = ("Session pooler" if port == 5432 else "Transaction pooler") if "pooler.supabase.com" in host else \
+        "Direct connection" if host.endswith(".supabase.co") else "other"
+    note = f"{host}, port {port}, user {user} ({kind})"
+    if kind == "Direct connection":
+        rows.append((False, "Database address", note + ". Render can't reach Supabase's direct address. "
+                     "In Supabase, click Connect and copy the Session pooler string instead."))
+    elif "pooler.supabase.com" in host and "." not in user:
+        rows.append((False, "Database address", note + ". The pooler needs the user written as postgres.<project-ref>, "
+                     "exactly as Supabase shows it."))
+    else:
+        rows.append((True, "Database address", note))
+
+    import psycopg
+
+    try:
+        with psycopg.connect(DATABASE_URL, connect_timeout=10, autocommit=True, prepare_threshold=0) as conn:
+            conn.execute("SELECT 1")
+        rows.append((True, "Fresh connection", "Supabase accepts new connections"))
+    except Exception as e:
+        text = str(e)
+        if u.password:
+            text = text.replace(u.password, "***")
+        low = text.lower()
+        if "circuit" in low or "too many authentication" in low:
+            hint = ("Supabase is blocking logins after too many wrong-password attempts. Something still has the OLD "
+                    "password, often an older Render service. Fix or suspend it, then wait 15-30 minutes.")
+        elif "max client" in low or "maxclients" in low or "too many clients" in low or "remaining connection slots" in low:
+            hint = ("Supabase's connection limit is full. Suspend other services that use this database "
+                    "(old Render services), or switch to the Transaction pooler string (port 6543).")
+        elif "password authentication failed" in low or "authentication" in low:
+            hint = "Supabase rejected the password. Reset it in Supabase and update DATABASE_URL on Render."
+        elif "timeout" in low or "unreachable" in low or "could not translate" in low:
+            hint = "Render couldn't reach Supabase at all. Use the Session pooler string from Supabase's Connect button."
+        elif "tenant" in low or "not found" in low:
+            hint = "Supabase doesn't recognise the project. Copy the connection string again from Supabase's Connect button."
+        else:
+            hint = "Supabase refused the connection."
+        rows.append((False, "Fresh connection", f"{hint} Supabase said: {text[:240]}"))
+
+    if _pg_pool is not None:
+        st = _pg_pool.get_stats()
+        rows.append((st.get("connections_errors", 0) == 0, "Connection pool",
+                     f"{st.get('pool_size', 0)} open, {st.get('pool_available', 0)} free, "
+                     f"{st.get('requests_waiting', 0)} waiting, {st.get('connections_errors', 0)} failed attempts since start"))
+    return rows
 
 
 class _PostgresStore:
