@@ -341,7 +341,7 @@
             const data = await api("/api/chat", {
                 method: "POST",
                 signal: state.abort.signal,
-                body: { message: text, chat_id: state.chatId, attachment, timezone: tz() },
+                body: { message: text, chat_id: state.chatId, attachment, timezone: tz(), live: state.live },
             });
             typing.remove();
             const firstMessage = state.chatId !== data.chat_id;
@@ -350,10 +350,7 @@
             if (firstMessage) $("chat-title").textContent = data.chat.title;
             addZolaMessage(data.response);
             (data.actions || []).forEach(addActionCard);
-            if (state.live) {
-                hud()?.setZola(plainForSpeech(data.response));
-                speak(data.response);
-            }
+            if (state.live) speak(data.response, null, { captions: true }); // captions appear as each part is spoken
         } catch (e) {
             typing.remove();
             if (e.name === "AbortError") {
@@ -425,49 +422,221 @@
     }
 
     // ------------------------------------------------------------ voice in
+    // Two engines with the same behaviour. Deepgram (when the server has a key) streams
+    // the microphone straight to Deepgram and is far more accurate with accents. The
+    // browser's own recognition is the fallback, and is used whenever Deepgram fails.
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognition = null, listening = false, keepListening = false, baseText = "", silenceTimer = null;
 
+    function showHeard(text, settledSoon) {
+        // shared by both engines: fill the box, update the HUD, and in live mode send after a pause
+        $("message-input").value = (baseText ? baseText + " " : "") + text.trim();
+        autosize();
+        if (state.live && hud()) { hud().setYou(text.trim()); hud().bump(); }
+        if (state.live) {
+            clearTimeout(silenceTimer);
+            silenceTimer = setTimeout(() => { if ($("message-input").value.trim()) send(); }, settledSoon);
+        }
+    }
+
+    function micOn() { listening = true; $("mic-btn").classList.add("recording"); hudState("listening"); }
+
     function startListening() {
-        if (!SR) { toast("Voice not supported", "Try Chrome or Edge for voice input.", "error"); return false; }
+        baseText = $("message-input").value.trim();
+        keepListening = true;
+        hudState("listening");
+        if (deepgramWanted()) { dgListen(); return true; }
+        return startBrowserListening();
+    }
+
+    function startBrowserListening() {
+        if (!SR) {
+            keepListening = false;
+            toast("Voice not supported", "Try Chrome or Edge for voice input.", "error");
+            return false;
+        }
         if (!recognition) {
             recognition = new SR();
             recognition.continuous = true;
             recognition.interimResults = true;
-            recognition.lang = navigator.language || "en-US";
-            recognition.onstart = () => { listening = true; $("mic-btn").classList.add("recording"); hudState("listening"); };
+            recognition.lang = listenLang();
+            recognition.onstart = micOn;
             recognition.onresult = (e) => {
                 let transcript = "";
                 for (let i = 0; i < e.results.length; i++) transcript += e.results[i][0].transcript;
-                $("message-input").value = (baseText ? baseText + " " : "") + transcript.trim();
-                autosize();
-                if (state.live && hud()) { hud().setYou(transcript.trim()); hud().bump(); }
-                if (state.live) {
-                    clearTimeout(silenceTimer);
-                    silenceTimer = setTimeout(() => { if ($("message-input").value.trim()) send(); }, 1600);
-                }
+                showHeard(transcript, e.results[e.results.length - 1].isFinal ? 750 : 1500);
             };
             recognition.onerror = (e) => {
                 if (e.error === "not-allowed") { keepListening = false; toast("Microphone blocked", "Allow microphone access in your browser to talk to Zola.", "error"); }
             };
             recognition.onend = () => {
-                if (keepListening) { try { recognition.start(); } catch { /* already started */ } }
+                if (keepListening && !dg.active) { try { recognition.start(); } catch { /* already started */ } }
                 else { listening = false; $("mic-btn").classList.remove("recording"); }
             };
         }
-        baseText = $("message-input").value.trim();
-        keepListening = true;
-        hudState("listening");
         try { recognition.start(); } catch { /* already running */ }
         return true;
+    }
+
+    function listenLang() {
+        // The accent the browser listens for. Nigerian English by default in Nigeria: far fewer mix-ups.
+        const chosen = state.me?.settings?.listen_lang;
+        if (chosen) return chosen;
+        const nav = navigator.language || "en-US";
+        if (nav.toLowerCase().startsWith("en") && tz() === "Africa/Lagos") return "en-NG";
+        return nav;
     }
 
     function stopListening() {
         keepListening = false;
         clearTimeout(silenceTimer);
+        if (dg.active) {
+            // in live voice, keep the connection open between turns (no re-connect delay); otherwise close it
+            if (state.live) dgPause(); else dgClose();
+        }
         if (recognition && listening) { try { recognition.stop(); } catch { /* ignore */ } }
         listening = false;
         $("mic-btn").classList.remove("recording");
+    }
+
+    function endVoiceSession() {
+        stopListening();
+        dgClose();
+    }
+
+    // ---- Deepgram streaming
+    const dg = {
+        active: false, sending: false, ws: null, ctx: null, stream: null, src: null, proc: null,
+        keepAlive: null, finals: [], interim: "", disabled: false, failures: 0,
+    };
+
+    function deepgramWanted() {
+        return state.me?.voice_input === "deepgram" && !dg.disabled
+            && "WebSocket" in window && navigator.mediaDevices?.getUserMedia;
+    }
+
+    function dgFallback(why) {
+        console.warn("[Voice] Deepgram unavailable:", why);
+        dgClose();
+        if (++dg.failures >= 2) dg.disabled = true; // stop retrying for this session
+        if (keepListening) startBrowserListening();
+    }
+
+    async function dgListen() {
+        dg.finals = [];
+        dg.interim = "";
+        if (dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN) { dg.sending = true; micOn(); return; }
+        dg.active = true;
+        // the audio context must start inside the tap, before any waiting
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!dg.ctx) dg.ctx = new AC();
+        if (dg.ctx.state === "suspended") dg.ctx.resume().catch(() => {});
+        try {
+            const [grant, stream] = await Promise.all([
+                api("/api/stt/token", { method: "POST", body: {} }),
+                navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
+            ]);
+            if (!keepListening) { stream.getTracks().forEach((t) => t.stop()); dg.active = false; return; }
+            dg.stream = stream;
+            const q = new URLSearchParams({
+                model: grant.model || "nova-3", language: grant.language || "en", encoding: "linear16",
+                sample_rate: "16000", channels: "1", interim_results: "true", smart_format: "true",
+                endpointing: "300", utterance_end_ms: "1000", vad_events: "true",
+            });
+            (grant.keyterms || []).forEach((k) => q.append("keyterm", k));
+            const ws = new WebSocket(`${grant.url}?${q}`, ["bearer", grant.token]);
+            ws.binaryType = "arraybuffer";
+            dg.ws = ws;
+            ws.onopen = () => {
+                dg.failures = 0;
+                dg.sending = keepListening;
+                if (keepListening) micOn();
+                dg.keepAlive = setInterval(() => {
+                    if (ws.readyState === WebSocket.OPEN && !dg.sending) ws.send(JSON.stringify({ type: "KeepAlive" }));
+                }, 4000);
+                dgWireAudio();
+            };
+            ws.onmessage = (ev) => dgMessage(ev.data);
+            ws.onerror = () => { if (dg.ws === ws) dgFallback("connection error"); };
+            ws.onclose = () => {
+                if (dg.ws !== ws) return;
+                const wasListening = keepListening && dg.sending;
+                dgClose();
+                if (wasListening) dgFallback("connection closed");
+            };
+        } catch (e) {
+            if (e && e.name === "NotAllowedError") {
+                keepListening = false;
+                dgClose();
+                toast("Microphone blocked", "Allow microphone access in your browser to talk to Zola.", "error");
+                return;
+            }
+            dgFallback(e && e.message);
+        }
+    }
+
+    function dgWireAudio() {
+        const ctx = dg.ctx;
+        dg.src = ctx.createMediaStreamSource(dg.stream);
+        dg.proc = ctx.createScriptProcessor(4096, 1, 1);
+        const ratio = ctx.sampleRate / 16000;
+        dg.proc.onaudioprocess = (e) => {
+            if (!dg.sending || !dg.ws || dg.ws.readyState !== WebSocket.OPEN) return;
+            const input = e.inputBuffer.getChannelData(0);
+            const out = new Int16Array(Math.floor(input.length / ratio));
+            for (let i = 0; i < out.length; i++) {
+                // average the samples that fall into each 16 kHz slot, then convert to 16-bit
+                const a = Math.floor(i * ratio), b = Math.min(input.length, Math.floor((i + 1) * ratio));
+                let sum = 0;
+                for (let j = a; j < b; j++) sum += input[j];
+                const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+                out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+            }
+            dg.ws.send(out.buffer);
+        };
+        const mute = ctx.createGain();
+        mute.gain.value = 0; // keeps the processor running without playing the mic back
+        dg.src.connect(dg.proc);
+        dg.proc.connect(mute);
+        mute.connect(ctx.destination);
+    }
+
+    function dgMessage(raw) {
+        let m;
+        try { m = JSON.parse(raw); } catch { return; }
+        if (!dg.sending) return;
+        if (m.type === "Results") {
+            const text = (m.channel?.alternatives?.[0]?.transcript || "").trim();
+            if (m.is_final) { if (text) dg.finals.push(text); dg.interim = ""; }
+            else dg.interim = text;
+            const heard = [...dg.finals, dg.interim].filter(Boolean).join(" ");
+            if (heard) showHeard(heard, m.speech_final ? 350 : 1600);
+        } else if (m.type === "UtteranceEnd" && dg.finals.length && state.live) {
+            clearTimeout(silenceTimer);
+            if ($("message-input").value.trim()) send();
+        }
+    }
+
+    function dgPause() {
+        dg.sending = false;
+        dg.finals = [];
+        dg.interim = "";
+    }
+
+    function dgClose() {
+        dg.sending = false;
+        dg.active = false;
+        clearInterval(dg.keepAlive);
+        const ws = dg.ws;
+        dg.ws = null;
+        if (ws) {
+            try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "CloseStream" })); } catch { /* ignore */ }
+            try { ws.close(); } catch { /* ignore */ }
+        }
+        try { dg.src?.disconnect(); dg.proc?.disconnect(); } catch { /* ignore */ }
+        dg.src = dg.proc = null;
+        dg.stream?.getTracks().forEach((t) => t.stop()); // turns the microphone light off
+        dg.stream = null;
     }
 
     const hud = () => window.ZolaHUD;
@@ -499,7 +668,7 @@
                 hud()?.close();
             }
         } else {
-            stopListening();
+            endVoiceSession();
             stopSpeaking();
             hud()?.close();
         }
@@ -516,6 +685,20 @@
         if (!state.live) return;
         if (hud()?.getState() === "muted") startListening();
         else { stopListening(); stopSpeaking(); hudState("muted"); }
+    }
+
+    // ------------------------------------------------------------ theme
+    const THEME_LABELS = { system: "Matches your device", light: "Day", dark: "Night" };
+    const THEME_ICONS = { system: "i-monitor", light: "i-sun", dark: "i-moon" };
+
+    function showThemeButton() {
+        const pref = window.ZolaTheme ? window.ZolaTheme.get() : "system";
+        const btn = $("theme-btn");
+        if (!btn) return;
+        btn.querySelector("use").setAttribute("href", "#" + THEME_ICONS[pref]);
+        const label = `Theme: ${THEME_LABELS[pref].toLowerCase()} (tap to change)`;
+        btn.setAttribute("aria-label", label);
+        btn.title = label;
     }
 
     // ------------------------------------------------------------ voice out
@@ -558,7 +741,7 @@
         const chunks = [];
         let cur = "";
         for (const s of sentences) {
-            const limit = chunks.length === 0 ? 180 : 480;
+            const limit = chunks.length === 0 ? 110 : 320;
             if (cur && (cur + s).length > limit) { chunks.push(cur.trim()); cur = ""; }
             cur += s;
         }
@@ -619,15 +802,21 @@
         setSpeakBtn(btn, true);
 
         const chunks = chunkSpeech(clean);
+        const caption = (t) => { if (opts.captions && state.live) hud()?.setZola(t); };
         const pending = [];
         const get = (i) => (pending[i] = pending[i] || fetchSpeech(chunks[i], opts));
+        // ask for every part at once (a few at a time) so there are no gaps between sentences
+        chunks.slice(0, 4).forEach((_, k) => get(k).catch(() => {}));
         let i = 0;
+        let said = "";
         try {
             for (; i < chunks.length; i++) {
                 const url = await get(i);
                 if (id !== speechSeq) return;
-                if (i + 1 < chunks.length) get(i + 1).catch(() => {}); // fetch the next bit while this plays
+                if (i + 4 < chunks.length) get(i + 4).catch(() => {});
                 hudState("speaking");
+                said = (said ? said + " " : "") + chunks[i];
+                caption(said); // show the words as they're heard, not before
                 try { await playUrl(url, id); } finally { URL.revokeObjectURL(url); }
                 if (id !== speechSeq) return;
             }
@@ -638,6 +827,7 @@
                 toast("Using the basic voice", "The AI voice isn't reachable right now, so Zola is using your browser's voice.");
             }
             hudState("speaking");
+            caption(chunks.join(" "));
             await browserSpeak(chunks.slice(i).join(" "));
             if (id !== speechSeq) return;
         }
@@ -665,7 +855,7 @@
     }
 
     function stopEverything() {
-        stopListening();
+        endVoiceSession();
         stopSpeaking();
         clearInterval(state.notifTimer);
     }
@@ -690,6 +880,10 @@
         if (!$("voice-select").value && data.voices.length) $("voice-select").value = data.voices[0].id;
         $("voice-rate").value = s.voice_rate || 0;
         showRate();
+        const langs = data.listen_langs || {};
+        $("listen-lang").innerHTML = `<option value="">Automatic (${escapeHtml(langs[listenLang()] || listenLang())})</option>`
+            + Object.entries(langs).map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`).join("");
+        $("listen-lang").value = s.listen_lang || "";
         $("phone").value = s.phone || "";
         $("call-urgent").checked = Boolean(s.call_urgent);
         $("whatsapp-alerts").checked = Boolean(s.whatsapp_alerts);
@@ -730,6 +924,7 @@
                     alert_criteria: $("alert-criteria").value,
                     voice: $("voice-select").value,
                     voice_rate: Number($("voice-rate").value),
+                    listen_lang: $("listen-lang").value,
                     phone: $("phone").value.trim(),
                     call_urgent: $("call-urgent").checked,
                     whatsapp_alerts: $("whatsapp-alerts").checked,
@@ -738,6 +933,8 @@
                 },
             });
             state.me.settings = data.settings;
+            if (recognition && recognition.lang !== listenLang()) { stopListening(); recognition = null; } // use the new accent next time
+            if (dg.active) endVoiceSession();
             $("phone").value = data.settings.phone || "";
             if (silent !== true) { closeSettings(); toast("Saved", "Your settings are updated."); }
             return true;
@@ -1032,6 +1229,12 @@
         $("camera-cancel").addEventListener("click", closeCamera);
         $("mic-btn").addEventListener("click", () => (keepListening ? stopListening() : startListening()));
         $("live-toggle").addEventListener("click", toggleLive);
+        $("theme-btn").addEventListener("click", () => {
+            const next = window.ZolaTheme ? window.ZolaTheme.cycle() : "system";
+            toast("Theme", THEME_LABELS[next] + ".");
+        });
+        document.addEventListener("zola-theme", showThemeButton);
+        showThemeButton();
         $("hud-end").addEventListener("click", () => { if (state.live) toggleLive(); });
         $("hud-mute").addEventListener("click", hudMute);
         $("hud-core").addEventListener("click", hudCoreTap);
