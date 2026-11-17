@@ -87,19 +87,28 @@ def _redirect_uri():
 
 @app.route("/login")
 def login():
-    flow = zagent.oauth_flow(_redirect_uri())
-    authorization_url, state = flow.authorization_url(
-        access_type="offline", prompt="consent", include_granted_scopes="true", code_challenge_method="S256"
-    )
+    try:
+        flow = zagent.oauth_flow(_redirect_uri())
+        authorization_url, state = flow.authorization_url(
+            access_type="offline", prompt="consent", include_granted_scopes="true", code_challenge_method="S256"
+        )
+    except zagent.SetupError as e:
+        print(f"[OAuth] Setup problem: {e}")
+        return _auth_error("setup", str(e))
+    except Exception as e:
+        import traceback
+
+        traceback.print_exc()
+        return _auth_error("setup", f"Couldn't start Google sign-in ({type(e).__name__}: {str(e)[:200]}). Open /setup-check for details.")
     session["oauth_state"] = state
     session["code_verifier"] = flow.code_verifier
     return redirect(authorization_url)
 
 
-def _auth_error(code):
+def _auth_error(code, detail=""):
     session.pop("oauth_state", None)
     session.pop("code_verifier", None)
-    return redirect(f"/?auth_error={quote(code)}")
+    return redirect(f"/?auth_error={quote(code)}" + (f"&detail={quote(detail[:400])}" if detail else ""))
 
 
 @app.route("/oauth2callback")
@@ -116,18 +125,36 @@ def oauth2callback():
         flow.fetch_token(authorization_response=request.url)
         creds = flow.credentials
         profile = zagent.fetch_google_profile(creds)
+    except zagent.SetupError as e:
+        return _auth_error("setup", str(e))
     except Exception as e:
-        print(f"[OAuth] Sign-in failed: {e}")
-        return _auth_error("failed")
+        import traceback
+
+        traceback.print_exc()
+        text = str(e)
+        if "invalid_client" in text or "unauthorized_client" in text:
+            detail = ("Google rejected Zola's client secret. Paste the JSON from your newest Google download into "
+                      "GOOGLE_CLIENT_SECRETS_JSON on Render (resetting the secret makes older copies stop working).")
+        elif "redirect_uri_mismatch" in text:
+            detail = f"Google doesn't recognise this sign-in address. Add {_redirect_uri()} under Authorized redirect URIs in Google Cloud Console."
+        else:
+            detail = f"Google sign-in didn't complete ({type(e).__name__}: {text[:200]})."
+        return _auth_error("failed", detail)
 
     email = profile["email"]
     if not email:
-        return _auth_error("failed")
+        return _auth_error("failed", "Google didn't share your email address. Sign in again and keep the email permission ticked.")
     if cfg.ALLOWED_EMAILS and email not in cfg.ALLOWED_EMAILS:
         return _auth_error("not_allowed")
 
-    save_token(email, json.loads(creds.to_json()))
-    update_user(email, lambda u: u.update({"name": profile["name"] or u.get("name", ""), "picture": profile["picture"], "last_login": time.time()}))
+    try:
+        save_token(email, json.loads(creds.to_json()))
+        update_user(email, lambda u: u.update({"name": profile["name"] or u.get("name", ""), "picture": profile["picture"], "last_login": time.time()}))
+    except Exception as e:
+        import traceback
+
+        traceback.print_exc()
+        return _auth_error("failed", f"Google said yes, but Zola couldn't save your sign-in to the database ({type(e).__name__}: {str(e)[:160]}). Open /setup-check and look at the DATABASE_URL lines.")
 
     session.clear()
     session.permanent = True
@@ -193,6 +220,48 @@ def index():
 @app.route("/healthz")
 def healthz():
     return "ok", 200
+
+
+@app.route("/setup-check")
+def setup_check():
+    """Shows which settings are in place. Never shows secret values."""
+    import platform
+
+    lines = []
+
+    def row(ok, name, note):
+        lines.append(f"{'OK  ' if ok else 'FIX '} {name}: {note}")
+
+    row(bool(os.getenv("FLASK_SECRET_KEY")), "FLASK_SECRET_KEY", "set" if os.getenv("FLASK_SECRET_KEY") else "missing")
+    if cfg.LLM_PROVIDER == "groq":
+        row(bool(os.getenv("GROQ_API_KEY")), "GROQ_API_KEY", "set" if os.getenv("GROQ_API_KEY") else "missing - Zola can't think without it")
+    try:
+        c = zagent.google_client_config()["web"]
+        row(True, "GOOGLE_CLIENT_SECRETS_JSON", f"valid web client (id ending …{c['client_id'].split('.')[0][-6:]})")
+        uris = c.get("redirect_uris") or []
+        want = _redirect_uri()
+        if uris and want not in uris:
+            row(False, "Redirect URL", f"the downloaded JSON doesn't list {want}. Add it in Google Cloud Console, then download and paste the JSON again.")
+    except zagent.SetupError as e:
+        row(False, "GOOGLE_CLIENT_SECRETS_JSON", str(e))
+    row(True, "Redirect URL to add in Google Cloud Console", _redirect_uri())
+    if cfg.DATABASE_URL:
+        try:
+            store.get("meta:legacy_migrated")
+            row(True, "DATABASE_URL", "connected to Postgres")
+        except Exception as e:
+            row(False, "DATABASE_URL", f"can't connect ({type(e).__name__}). Check the password in the Supabase connection string.")
+        try:
+            store.update("meta:setup_check", {}, lambda v: v.update({"last": time.time()}))
+            row(True, "Database saving", "Zola can save sign-ins and settings")
+        except Exception as e:
+            row(False, "Database saving", f"reading works but saving fails ({type(e).__name__}: {str(e)[:160]}). "
+                "In Supabase, use the Session pooler connection string (port 5432).")
+    else:
+        row(False, "DATABASE_URL", "not set - data is wiped on every redeploy")
+    row(True, "Allowed sign-ins", ", ".join(sorted(cfg.ALLOWED_EMAILS)) if cfg.ALLOWED_EMAILS else "anyone with a Google account (who is a test user in Google Cloud)")
+    row(True, "Python", platform.python_version())
+    return Response("Zola setup check\n\n" + "\n".join(lines) + "\n", mimetype="text/plain")
 
 
 @app.route("/sw.js")
@@ -421,6 +490,37 @@ def api_tts(email):
     return Response(audio, mimetype="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
+# Fixed lines for the landing page's voice demo. Public, but only these exact
+# sentences can be spoken, and each is made once and then served from memory.
+DEMO_LINES = [
+    ("What does my afternoon look like?", "en-NG-AbeoNeural"),
+    ("You have a design review at 3, and a call with Ada at 4:30. Two emails need a reply before then.", "en-NG-EzinneNeural"),
+    ("Remind me about the review at 2:45.", "en-NG-AbeoNeural"),
+    ("Done. I'll remind you at 2:45.", "en-NG-EzinneNeural"),
+]
+_demo_audio: dict[int, bytes] = {}
+
+
+@app.route("/demo-voice/<int:n>.mp3")
+def demo_voice(n):
+    if not 0 <= n < len(DEMO_LINES):
+        return Response("Not found", status=404, mimetype="text/plain")
+    if n not in _demo_audio:
+        text, voice = DEMO_LINES[n]
+        try:
+            _demo_audio[n] = zola_voice.synthesize(text, voice, 0)
+        except Exception as e:
+            print(f"[Voice] Demo line {n} failed: {e!r}")
+            resp = Response("Voice unavailable", status=503, mimetype="text/plain")
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+    resp = Response(_demo_audio[n], mimetype="audio/mpeg")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    return resp
+
+
 @app.route("/api/push/key")
 @api
 def api_push_key(email):
@@ -556,6 +656,22 @@ def api_devices(email):
 
     update_user(email, _add)
     return jsonify(status="success")
+
+
+@app.errorhandler(500)
+def server_error(e):
+    original = getattr(e, "original_exception", None) or e
+    print(f"[Error] {request.method} {request.path} failed: {original!r}")
+    if request.path.startswith("/api/"):
+        return jsonify(status="error", message="Something went wrong on Zola's server. Please try again."), 500
+    name = type(original).__name__
+    return Response(
+        "Zola hit a problem on the server.\n\n"
+        f"Page: {request.path}\nError type: {name}\n\n"
+        "Open /setup-check to see which setting needs fixing, or check the Logs tab on Render "
+        "for the lines starting with 'Traceback' just after this happened.\n",
+        status=500, mimetype="text/plain",
+    )
 
 
 @app.errorhandler(413)

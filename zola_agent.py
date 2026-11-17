@@ -24,6 +24,10 @@ from langchain_core.tools import StructuredTool
 from langgraph.prebuilt import create_react_agent
 
 import zola_config as cfg
+
+# Google often returns the scopes in a different order, or adds ones granted earlier
+# (include_granted_scopes). Without this, oauthlib treats that as an error after consent.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 import zola_llm
 from zola_storage import get_token, get_user, pg_pool, save_settings, save_token, store, user_settings
 
@@ -69,11 +73,31 @@ class NeedsReauth(Exception):
     pass
 
 
+class SetupError(Exception):
+    """A server setting is missing or wrong. The message is safe to show the user."""
+
+
+def google_client_config() -> dict:
+    try:
+        config = cfg.load_json_secret("GOOGLE_CLIENT_SECRETS_JSON", "client_secrets.json")
+    except json.JSONDecodeError:
+        raise SetupError("GOOGLE_CLIENT_SECRETS_JSON on Render isn't valid JSON. Open the downloaded Google file in Notepad, "
+                         "copy everything (Ctrl+A, Ctrl+C) and paste it as the value, with nothing before or after it.")
+    if not config:
+        raise SetupError("GOOGLE_CLIENT_SECRETS_JSON isn't set on Render. Paste the contents of the JSON file you downloaded from Google.")
+    if "web" not in config:
+        if "installed" in config:
+            raise SetupError("The Google client you pasted is a 'Desktop app' client. In Google Cloud Console, create an OAuth "
+                             "client of type 'Web application', download its JSON and paste that instead.")
+        raise SetupError('GOOGLE_CLIENT_SECRETS_JSON doesn\'t look like a Google OAuth client file. It should start with {"web":')
+    missing = [k for k in ("client_id", "client_secret") if not config["web"].get(k)]
+    if missing:
+        raise SetupError(f"The Google client JSON is missing {', '.join(missing)}. Download it again from Google Cloud Console.")
+    return config
+
+
 def oauth_flow(redirect_uri: str, state: str | None = None) -> Flow:
-    client_config = cfg.load_json_secret("GOOGLE_CLIENT_SECRETS_JSON", "client_secrets.json")
-    if not client_config:
-        raise RuntimeError("Google OAuth client config missing (GOOGLE_CLIENT_SECRETS_JSON or client_secrets.json).")
-    flow = Flow.from_client_config(client_config, scopes=cfg.SCOPES, state=state)
+    flow = Flow.from_client_config(google_client_config(), scopes=cfg.SCOPES, state=state)
     flow.redirect_uri = redirect_uri
     return flow
 
