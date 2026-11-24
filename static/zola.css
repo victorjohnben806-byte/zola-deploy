@@ -378,6 +378,16 @@ a { color: var(--accent); }
 .toggle-row strong { display: block; font-size: 14px; }
 .toggle-row small { display: block; font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.45; }
 .test-row { margin-top: 16px; }
+.app-list { display: grid; gap: 8px; }
+.app-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; }
+.app-row strong { font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.app-row small { grid-column: 1; font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.app-row .btn-ghost, .app-row .btn-primary { grid-row: 1 / span 2; grid-column: 2; font-size: 13px; padding: 7px 12px; }
+.app-row a { text-decoration: none; text-align: center; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.app-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex-shrink: 0; }
+.app-row.on .app-dot { background: var(--ok); }
+.app-row.fix .app-dot, .app-row.connect .app-dot { background: var(--amber-text); }
 .routine-list { display: grid; gap: 8px; margin-bottom: 12px; }
 .routine { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; }
 .routine.paused { opacity: .55; }
@@ -464,6 +474,18 @@ body.hud-open { overflow: hidden; }
 .hud-dot.on { background: #4ADE80; box-shadow: 0 0 8px #4ADE80; }
 .hud-meter { width: 150px; height: 6px; margin-top: 8px; margin-left: auto; background: rgba(0,198,255,.12); overflow: hidden; }
 .hud-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--blue), var(--cyan)); transform-origin: left; transform: scaleX(.02); }
+.hud-face { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); width: min(54vmin, 440px); aspect-ratio: 1; border-radius: 28px; overflow: hidden;
+    background: radial-gradient(circle at 50% 40%, #0C2236, #040B14); box-shadow: 0 0 0 1px rgba(0,198,255,.45), 0 0 70px rgba(0,198,255,.18); transition: box-shadow .35s; }
+.hud-face video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hud-face audio { display: none; }
+.hud-face-note { position: absolute; inset: auto 0 14px; text-align: center; font-size: 13px; letter-spacing: .12em; color: #BFEFFF; text-transform: none; }
+.hud[data-state=speaking] .hud-face { box-shadow: 0 0 0 1.5px rgba(120,230,255,.9), 0 0 90px rgba(0,198,255,.35); }
+.hud[data-state=thinking] .hud-face { box-shadow: 0 0 0 1.5px rgba(255,184,64,.75), 0 0 70px rgba(255,184,64,.18); }
+.hud[data-state=muted] .hud-face { filter: saturate(.6) brightness(.8); }
+.hud.has-face #hud-canvas { opacity: .35; }
+.hud.has-face .hud-core { width: min(54vmin, 440px); height: min(54vmin, 440px); border-radius: 28px; }
+@media (max-width: 600px) { .hud-face, .hud.has-face .hud-core { width: 74vw; height: auto; top: 38%; } .hud.has-face .hud-core { height: 74vw; } }
+@media (prefers-reduced-motion: reduce) { .hud-face { transition: none; } }
 .hud-core { position: absolute; left: 50%; top: 40%; width: 28vmin; height: 28vmin; min-width: 140px; min-height: 140px; transform: translate(-50%, -50%); border-radius: 50%; cursor: pointer; }
 .hud-core:focus-visible { outline: 2px dashed var(--cyan); outline-offset: 6px; }
 .hud-bottom { position: absolute; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(760px, calc(100% - 32px));

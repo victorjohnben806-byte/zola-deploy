@@ -94,6 +94,13 @@
         }
         state.me = me;
         showApp();
+        const appError = params.get("app_error"), connected = params.get("connected");
+        if (appError || connected) {
+            history.replaceState(null, "", "/");
+            if (connected) toast(`${connected[0].toUpperCase()}${connected.slice(1)} connected`, "Zola can now work with it. Try asking in chat.");
+            else toast("App not connected", appError, "error");
+            openSettings("apps");
+        }
         const openId = params.get("chat");
         if (openId && /^c[a-f0-9]{8,32}$/.test(openId)) {
             history.replaceState(null, "", "/");
@@ -445,6 +452,7 @@
         baseText = $("message-input").value.trim();
         keepListening = true;
         hudState("listening");
+        startFace();
         if (deepgramWanted()) { dgListen(); return true; }
         return startBrowserListening();
     }
@@ -655,6 +663,11 @@
         btn.setAttribute("aria-pressed", String(state.live));
         if (state.live) {
             unlockAudio();
+            if (faceWanted()) { // a tap is needed for phones to let the face's voice play later
+                const fa = $("hud-face-audio");
+                fa.src = SILENT_WAV;
+                fa.play().catch(() => {});
+            }
             const s = state.me?.settings || {};
             hud()?.open({
                 player,
@@ -662,15 +675,18 @@
                 systems: [["GMAIL", true], ["CALENDAR", true], ["DRIVE", true],
                     ["ALERTS", s.email_alerts !== "off"], ["PUSH", Boolean(state.pushOn)], ["PHONE", Boolean(s.phone)]],
             });
+            showFace(false);
             if (!startListening()) {
                 state.live = false;
                 btn.classList.remove("on");
                 hud()?.close();
+                closeFace();
             }
         } else {
             endVoiceSession();
             stopSpeaking();
             hud()?.close();
+            closeFace();
         }
     }
 
@@ -699,6 +715,97 @@
         const label = `Theme: ${THEME_LABELS[pref].toLowerCase()} (tap to change)`;
         btn.setAttribute("aria-label", label);
         btn.title = label;
+    }
+
+    // ------------------------------------------------------------ talking face (Simli)
+    const faceWanted = () => Boolean(window.ZolaFace && state.me?.live_face && state.me?.settings?.live_look === "video");
+    const baseLook = () => (state.me?.settings?.live_look === "orb" ? "orb" : "holo"); // what shows when there's no video
+    const faceReady = () => Boolean(window.ZolaFace && ZolaFace.ready() && state.live);
+    let faceWarned = false;
+
+    function showFace(on, note = "") {
+        const box = $("hud-face");
+        if (!box) return;
+        box.hidden = !on;
+        $("hud")?.classList.toggle("has-face", on);
+        hud()?.setLook?.(on ? "video" : baseLook());
+        $("hud-face-note").textContent = note;
+        $("hud-face-note").hidden = !note;
+        const hint = document.querySelector(".hud-hint");
+        if (hint) hint.textContent = `Tap the ${on || baseLook() === "holo" ? "face" : "core"} to talk or to interrupt · Esc to close`;
+    }
+
+    const LOOK_HINTS = {
+        holo: "A glowing wireframe face drawn on your device. It blinks, looks around and moves its lips with Zola's voice. Free.",
+        orb: "The original glowing orb that pulses with the voice.",
+        video: "A realistic face streamed from Simli, lip-synced to Zola's voice. Simli charges per minute it's on screen; it closes after 2 quiet minutes.",
+    };
+
+    function showLookHint() {
+        const v = $("live-look").value;
+        $("look-hint").textContent = LOOK_HINTS[v] || "";
+        $("simli-settings").hidden = v !== "video";
+    }
+
+    async function faceToken() {
+        const d = await api("/api/face/token", { method: "POST" });
+        return d.session_token;
+    }
+
+    function startFace() {
+        if (!state.live || !faceWanted() || ZolaFace.ready() || ZolaFace.opening()) return;
+        showFace(true, "Connecting face…");
+        ZolaFace.open({ video: $("hud-face-video"), audio: $("hud-face-audio") }, faceToken).then((ok) => {
+            if (!state.live) { ZolaFace.close(); return; }
+            showFace(ok, "");
+        });
+    }
+
+    function closeFace() {
+        if (window.ZolaFace) ZolaFace.close();
+        showFace(false);
+    }
+
+    if (window.ZolaFace) {
+        ZolaFace.onStatus((s, detail) => {
+            if (s === "failed" && state.live) {
+                showFace(false);
+                if (!faceWarned) {
+                    faceWarned = true;
+                    toast("Face unavailable", `${detail || "It couldn't start"}. Live voice carries on with the voice only.`, "error");
+                }
+            }
+            if (s === "closed" && state.live) showFace(false); // closed after quiet minutes; reopens when you talk
+        });
+    }
+
+    // Speak through the face: Simli plays the voice in sync with the lips.
+    async function speakWithFace(chunks, id, caption, opts) {
+        const pending = [];
+        const get = (i) => (pending[i] = pending[i] || fetchSpeech(chunks[i], opts, true));
+        chunks.slice(0, 4).forEach((_, k) => get(k).catch(() => {}));
+        let playhead = 0;
+        let said = "";
+        for (let i = 0; i < chunks.length; i++) {
+            const buf = await get(i);
+            if (id !== speechSeq) return;
+            if (i + 4 < chunks.length) get(i + 4).catch(() => {});
+            const seconds = await ZolaFace.push(buf);
+            const now = performance.now() / 1000;
+            const start = Math.max(playhead, now + ZolaFace.latency);
+            playhead = start + seconds;
+            const text = chunks[i];
+            setTimeout(() => {
+                if (id !== speechSeq) return;
+                hudState("speaking");
+                said = (said ? said + " " : "") + text;
+                caption(said);
+            }, Math.max(0, (start - now) * 1000));
+        }
+        while (performance.now() / 1000 < playhead + 0.2) {
+            if (id !== speechSeq) return;
+            await new Promise((r) => setTimeout(r, 100));
+        }
     }
 
     // ------------------------------------------------------------ voice out
@@ -749,7 +856,7 @@
         return chunks.slice(0, 15);
     }
 
-    async function fetchSpeech(text, opts) {
+    async function fetchSpeech(text, opts, asBuffer = false) {
         const res = await fetch("/api/tts", {
             method: "POST",
             credentials: "same-origin",
@@ -757,6 +864,7 @@
             body: JSON.stringify({ text, voice: opts.voice, rate: opts.rate }),
         });
         if (!res.ok) throw new Error(`voice ${res.status}`);
+        if (asBuffer) return res.arrayBuffer();
         return URL.createObjectURL(await res.blob());
     }
 
@@ -781,6 +889,7 @@
         if (speech) setSpeakBtn(speech.btn, false);
         speech = null;
         try { player.pause(); } catch { /* ignore */ }
+        if (window.ZolaFace) ZolaFace.clear();
         if ("speechSynthesis" in window) speechSynthesis.cancel();
     }
 
@@ -803,6 +912,16 @@
 
         const chunks = chunkSpeech(clean);
         const caption = (t) => { if (opts.captions && state.live) hud()?.setZola(t); };
+        if (faceReady()) {
+            try {
+                await speakWithFace(chunks, id, caption, opts);
+                if (id === speechSeq) finishSpeaking();
+                return;
+            } catch (e) {
+                if (id !== speechSeq) return;
+                ZolaFace.clear(); // the face failed mid-reply: say it with the voice only
+            }
+        }
         const pending = [];
         const get = (i) => (pending[i] = pending[i] || fetchSpeech(chunks[i], opts));
         // ask for every part at once (a few at a time) so there are no gaps between sentences
@@ -865,6 +984,28 @@
         document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
         document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
         if (name === "routines") loadRoutines();
+        if (name === "apps") loadApps();
+    }
+
+    async function loadApps() {
+        const box = $("app-list");
+        let data;
+        try { data = await api("/api/connections"); } catch (e) { box.innerHTML = `<p class="set-hint">Couldn't load apps: ${escapeHtml(e.message)}</p>`; return; }
+        box.innerHTML = data.apps.map((a) => {
+            let btn = "";
+            if (a.app === "Google") btn = `<a class="${a.state === "fix" ? "btn-primary" : "btn-ghost"}" href="/login">${a.state === "fix" ? "Reconnect Google" : "Reconnect"}</a>`;
+            else if (a.app === "Canva" && a.state === "connect") btn = `<a class="btn-primary" href="/connect/canva">Connect Canva</a>`;
+            else if (a.app === "Canva" && a.state === "on") btn = `<button class="btn-ghost" data-disconnect="canva">Disconnect</button>`;
+            const label = a.state === "on" ? "Connected" : a.state === "fix" ? "Needs reconnecting" : a.state === "connect" ? "Not connected" : "Not set up";
+            return `<div class="app-row ${escapeHtml(a.state)}"><strong><span class="app-dot" aria-hidden="true"></span>${escapeHtml(a.app)}<span class="sr-only">: ${label}</span></strong>`
+                + `<small>${escapeHtml(a.note)}</small>${btn}</div>`;
+        }).join("");
+        box.querySelectorAll("[data-disconnect]").forEach((b) => b.addEventListener("click", async () => {
+            b.disabled = true;
+            try { await api(`/api/connections/${b.dataset.disconnect}`, { method: "DELETE" }); toast("Disconnected", "Zola can no longer use your Canva account."); }
+            catch (e) { toast("Couldn't disconnect", e.message, "error"); }
+            loadApps();
+        }));
     }
 
     async function openSettings(tab = "alerts") {
@@ -884,6 +1025,10 @@
         $("listen-lang").innerHTML = `<option value="">Automatic (${escapeHtml(langs[listenLang()] || listenLang())})</option>`
             + Object.entries(langs).map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`).join("");
         $("listen-lang").value = s.listen_lang || "";
+        $("look-video").hidden = $("look-video").disabled = !state.me?.live_face;
+        $("live-look").value = s.live_look === "video" && !state.me?.live_face ? "holo" : (s.live_look || "holo");
+        $("face-id").value = s.face_id || "";
+        showLookHint();
         $("phone").value = s.phone || "";
         $("call-urgent").checked = Boolean(s.call_urgent);
         $("whatsapp-alerts").checked = Boolean(s.whatsapp_alerts);
@@ -925,6 +1070,8 @@
                     voice: $("voice-select").value,
                     voice_rate: Number($("voice-rate").value),
                     listen_lang: $("listen-lang").value,
+                    live_look: $("live-look").value,
+                    ...(state.me?.live_face ? { face_id: $("face-id").value.trim() } : {}),
                     phone: $("phone").value.trim(),
                     call_urgent: $("call-urgent").checked,
                     whatsapp_alerts: $("whatsapp-alerts").checked,
@@ -935,6 +1082,7 @@
             state.me.settings = data.settings;
             if (recognition && recognition.lang !== listenLang()) { stopListening(); recognition = null; } // use the new accent next time
             if (dg.active) endVoiceSession();
+            if (window.ZolaFace && ZolaFace.ready() && !faceWanted()) closeFace();
             $("phone").value = data.settings.phone || "";
             if (silent !== true) { closeSettings(); toast("Saved", "Your settings are updated."); }
             return true;
@@ -1246,6 +1394,7 @@
         $("settings-close").addEventListener("click", closeSettings);
         $("settings-cancel").addEventListener("click", closeSettings);
         $("settings-save").addEventListener("click", () => saveSettings());
+        $("live-look").addEventListener("change", showLookHint);
         document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
         $("routine-new").addEventListener("click", () => openRoutineForm(null));
         $("rt-cancel").addEventListener("click", () => { $("routine-form").hidden = true; });

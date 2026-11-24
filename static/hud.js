@@ -22,6 +22,7 @@
     let level = 0, pulse = 0, spin = 0, lastTs = 0, sessionStart = 0, lastClock = "";
     let audioCtx = null, speakAnalyser = null, micAnalyser = null, micStream = null;
     let timeBuf = null, freqBuf = null;
+    let look = "holo"; // holo = holographic face, orb = glowing core, video = realistic face shown on top
 
     function ensureAudio(player) {
         try {
@@ -144,6 +145,19 @@
         }
         ctx.restore();
 
+        if (look !== "orb") {
+            // the face (or the video above the canvas) takes the middle: keep only the outer rings
+            const segs2 = [[0, 0.9], [1.25, 2.35], [2.8, 3.25], [3.7, 5.55]];
+            segs2.forEach(([a, b]) => arc(cx, cy, R * 1.9, a + spin * 0.25, b + spin * 0.25, 2, 0.45));
+            if (look === "holo" && window.ZolaHolo) {
+                const size = Math.max(R * 1.25, Math.min(w * 0.3, h * 0.2));
+                const bands = readBands(state === "speaking" ? speakAnalyser : null, 32);
+                window.ZolaHolo.draw(ctx, cx, cy, size, t, dt, { state, level, bands, color, reduceMotion });
+            }
+            drawText();
+            return;
+        }
+
         // segmented arcs
         const segs = [[0, 0.9], [1.25, 2.35], [2.8, 3.25], [3.7, 5.55]];
         segs.forEach(([a, b]) => arc(cx, cy, R * 1.8, a + spin * 0.25, b + spin * 0.25, 2, 0.55));
@@ -200,7 +214,10 @@
         ctx.fillStyle = g;
         ctx.fill();
 
-        // HUD text bits
+        drawText();
+    }
+
+    function drawText() {
         const now = new Date();
         const clock = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
         if (clock !== lastClock) {
@@ -248,6 +265,8 @@
             $("hud-mute").setAttribute("aria-pressed", String(state === "muted"));
         },
         getState: () => state,
+        setLook(l) { look = ["holo", "orb", "video"].includes(l) ? l : "holo"; },
+        getLook: () => look,
         setYou(text) { $("hud-you").textContent = text || ""; },
         setZola(text) { $("hud-zola").textContent = text || ""; },
         bump() { pulse = Math.min(1, pulse + 0.45); },
