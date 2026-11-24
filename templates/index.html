@@ -20,6 +20,8 @@
     <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" defer></script>
     <script src="/static/hud.js?v={{ v }}" defer></script>
+    <script src="/static/holohead.js?v={{ v }}" defer></script>
+    <script src="/static/face.js?v={{ v }}" defer></script>
     <script src="/static/zola.js?v={{ v }}" defer></script>
 </head>
 <body>
@@ -68,6 +70,7 @@
     <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></symbol>
     <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M1 1l22 22M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V4a3 3 0 0 0-5.9-.6"/><path d="M17 16.9A7 7 0 0 1 5 12v-2m14 0v2c0 .8-.1 1.5-.4 2.2M12 19v4M8 23h8"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></symbol>
     <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></symbol>
 </svg>
 
@@ -226,6 +229,7 @@
             <button class="tab" role="tab" data-tab="routines">Routines</button>
             <button class="tab" role="tab" data-tab="calls">Calls</button>
             <button class="tab" role="tab" data-tab="voice">Voice</button>
+            <button class="tab" role="tab" data-tab="apps">Apps</button>
         </div>
         <div class="modal-body">
             <!-- Alerts -->
@@ -331,6 +335,29 @@
                     <select id="listen-lang"></select>
                     <p class="set-hint">Helps Zola hear you correctly when you talk to it.</p>
                 </section>
+                <section class="set-section" id="look-settings">
+                    <h3><svg class="ic"><use href="#i-user"/></svg>Live voice look</h3>
+                    <label class="set-label" for="live-look">What you see while you talk to Zola</label>
+                    <select id="live-look">
+                        <option value="holo">Holographic face</option>
+                        <option value="orb">Glowing orb</option>
+                        <option value="video" id="look-video">Realistic face (Simli)</option>
+                    </select>
+                    <p class="set-hint" id="look-hint"></p>
+                    <div id="simli-settings" hidden>
+                        <label class="set-label" for="face-id">Simli face</label>
+                        <input id="face-id" type="text" autocomplete="off" spellcheck="false" placeholder="Default face">
+                        <p class="set-hint">Leave empty for the default face, or pick one (or make one from a photo) at app.simli.com and paste its face ID.</p>
+                    </div>
+                </section>
+            </div>
+            <!-- Apps -->
+            <div class="tab-panel" data-panel="apps" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-sparkle"/></svg>Connected apps</h3>
+                    <p class="set-help">What Zola can work with for you. Ask in chat, like "add the client's feedback to my Notion notes" or "export my pitch deck from Canva".</p>
+                    <div class="app-list" id="app-list"><p class="set-hint">Checking…</p></div>
+                </section>
             </div>
         </div>
         <div class="modal-foot">
@@ -361,6 +388,11 @@
     <div class="hud-corner br">
         <div class="hud-small">SIGNAL</div>
         <div class="hud-meter"><span id="hud-meter"></span></div>
+    </div>
+    <div class="hud-face" id="hud-face" hidden>
+        <video id="hud-face-video" autoplay playsinline muted aria-label="Zola's face"></video>
+        <audio id="hud-face-audio" autoplay></audio>
+        <span class="hud-face-note" id="hud-face-note">Connecting face…</span>
     </div>
     <button class="hud-core" id="hud-core" aria-label="Tap to talk, or to interrupt Zola"></button>
     <div class="hud-bottom">
