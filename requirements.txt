@@ -10,6 +10,7 @@ google-auth-oauthlib
 google-api-python-client
 langchain-core
 langchain-groq
+langchain-anthropic
 langgraph
 langgraph-checkpoint-postgres
 langgraph-checkpoint-sqlite

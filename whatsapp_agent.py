@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from functools import wraps
 from urllib.parse import quote
 
+import requests
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -31,6 +32,7 @@ from zola_storage import (  # noqa: E402
 )
 import zola_agent as zagent  # noqa: E402
 import zola_calls  # noqa: E402
+import zola_face  # noqa: E402
 import zola_push  # noqa: E402
 import zola_routines  # noqa: E402
 import zola_whatsapp  # noqa: E402
@@ -63,12 +65,14 @@ def security_headers(resp):
     resp.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' https://cdn.jsdelivr.net; "
+        "script-src 'self' https://cdn.jsdelivr.net https://esm.sh; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob: https:; "
-        "media-src 'self' blob:; "
-        "connect-src 'self' wss://api.deepgram.com; "
+        "media-src 'self' blob: mediastream:; "
+        # Deepgram (voice input), and Simli + its LiveKit video servers (talking face)
+        "connect-src 'self' wss://api.deepgram.com https://esm.sh https://*.simli.ai wss://*.simli.ai https://*.simli.com wss://*.simli.com "
+        "https://*.livekit.cloud wss://*.livekit.cloud; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
     return resp
@@ -149,7 +153,16 @@ def oauth2callback():
         return _auth_error("not_allowed")
 
     try:
-        save_token(email, json.loads(creds.to_json()))
+        token = json.loads(creds.to_json())
+        try:  # what the user actually ticked on Google's screen (they can untick boxes)
+            granted = (flow.oauth2session.token or {}).get("scope")
+            if isinstance(granted, str):
+                granted = granted.split()
+            if isinstance(granted, list) and granted:
+                token["granted_scopes"] = granted
+        except Exception:
+            pass
+        save_token(email, token)
         update_user(email, lambda u: u.update({"name": profile["name"] or u.get("name", ""), "picture": profile["picture"], "last_login": time.time()}))
     except Exception as e:
         import traceback
@@ -189,8 +202,12 @@ def api(fn):
             text = str(e).lower()
             if "rate limit" in text or "429" in text:
                 msg = "Zola's AI provider is busy right now (rate limit). Please try again in a minute."
+            elif "credit balance" in text:
+                msg = "Zola's Claude account is out of credit. Top it up at console.anthropic.com > Billing."
+            elif "authentication" in text or "invalid x-api-key" in text or "401" in text:
+                msg = "Zola's AI key was rejected. Check ANTHROPIC_API_KEY (or GROQ_API_KEY) in the server settings."
             elif "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
-                msg = "The AI model Zola is set to use isn't available. Check GROQ_MODEL in the server settings."
+                msg = "The AI model Zola is set to use isn't available. Check CLAUDE_MODEL / LLM_MODEL in the server settings."
             else:
                 msg = "Something went wrong on Zola's side. Please try again."
             return jsonify(status="error", message=msg), 500
@@ -234,8 +251,30 @@ def setup_check():
         lines.append(f"{'OK  ' if ok else 'FIX '} {name}: {note}")
 
     row(bool(os.getenv("FLASK_SECRET_KEY")), "FLASK_SECRET_KEY", "set" if os.getenv("FLASK_SECRET_KEY") else "missing")
-    if cfg.LLM_PROVIDER == "groq":
-        row(bool(os.getenv("GROQ_API_KEY")), "GROQ_API_KEY", "set" if os.getenv("GROQ_API_KEY") else "missing - Zola can't think without it")
+    if cfg.USE_CLAUDE:
+        row(True, "AI model", f"Claude ({cfg.LLM_MODEL}, effort {cfg.CLAUDE_EFFORT}) for chat and photos; "
+            f"email screening: {cfg.LLM_TRIAGE_MODEL}; backup: {', '.join(cfg.LLM_FALLBACK_MODELS) or 'none (add GROQ_API_KEY for one)'}")
+        try:
+            import langchain_anthropic  # noqa: F401
+
+            row(True, "langchain-anthropic", "installed")
+        except ImportError:
+            row(False, "langchain-anthropic", "not installed - make sure requirements.txt has langchain-anthropic, then redeploy")
+        try:  # free call: confirms the key works and the model name exists
+            r = requests.get(f"https://api.anthropic.com/v1/models/{cfg.LLM_MODEL}", timeout=15,
+                             headers={"x-api-key": cfg.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"})
+            if r.status_code == 200:
+                row(True, "ANTHROPIC_API_KEY", f"works, and {cfg.LLM_MODEL} is available")
+            elif r.status_code in (401, 403):
+                row(False, "ANTHROPIC_API_KEY", "rejected - copy the key again from console.anthropic.com > API keys")
+            elif r.status_code == 404:
+                row(False, "CLAUDE_MODEL", f"Anthropic doesn't know '{cfg.LLM_MODEL}' - check the spelling (claude-haiku-5-5)")
+            else:
+                row(False, "ANTHROPIC_API_KEY", f"Anthropic answered {r.status_code}")
+        except Exception as e:
+            row(False, "ANTHROPIC_API_KEY", f"couldn't reach Anthropic ({type(e).__name__})")
+    elif cfg.LLM_PROVIDER == "groq":
+        row(bool(os.getenv("GROQ_API_KEY")), "GROQ_API_KEY", "set" if os.getenv("GROQ_API_KEY") else "missing - Zola can't think without it (or add ANTHROPIC_API_KEY to use Claude)")
     try:
         c = zagent.google_client_config()["web"]
         row(True, "GOOGLE_CLIENT_SECRETS_JSON", f"valid web client (id ending …{c['client_id'].split('.')[0][-6:]})")
@@ -283,6 +322,21 @@ def setup_check():
             row(False, "Who can use the notetaker", "nobody yet: add FIREFLIES_OWNER_EMAILS with your email address")
     else:
         row(True, "Fireflies (meeting notetaker)", "not set up (optional): add FIREFLIES_API_KEY to let Zola send a notetaker into meetings")
+    ok, note = zola_face.check()
+    row(ok, "Talking face (Simli)", note)
+    try:
+        import zola_apps
+
+        for ok, label, note in zola_apps.check_all():
+            row(ok, label, note)
+        if cfg.OWNER_EMAILS:
+            row(True, "Who can use Notion, Figma, Trello", ", ".join(_mask(e) for e in sorted(cfg.OWNER_EMAILS)))
+        elif any(c() for c in (zola_apps.notion_configured, zola_apps.figma_configured, zola_apps.trello_configured)):
+            row(False, "Who can use Notion, Figma, Trello", "nobody yet: add ZOLA_OWNER_EMAILS with your email address")
+        if zola_apps.canva_configured():
+            row(True, "Canva redirect URL", f"{_canva_redirect()} (add this in the Canva Developer Portal > Authentication)")
+    except Exception as e:
+        row(False, "Other apps", f"couldn't check ({type(e).__name__})")
     row(True, "Python", platform.python_version())
     return Response("Zola setup check\n\n" + "\n".join(lines) + "\n", mimetype="text/plain")
 
@@ -316,7 +370,69 @@ def api_me():
         timezone=user.get("timezone") or cfg.DEFAULT_TIMEZONE,
         settings=user_settings(email, user),
         voice_input="deepgram" if zola_stt.configured() else "browser",
+        live_face=zola_face.allowed(email),
     )
+
+
+# ---------------------------------------------------------------- Settings > Apps
+def _canva_redirect():
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        return os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/canva/callback"
+    return url_for("canva_callback", _external=True)
+
+
+@app.route("/api/connections")
+@api
+def api_connections(email):
+    import zola_apps
+
+    missing = zagent.missing_google(email)
+    google = {"app": "Google", "state": "fix" if missing else "on",
+              "note": ("Reconnect to turn on: " + ", ".join(missing)) if missing
+              else "Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Tasks, Contacts, YouTube Music"}
+    return jsonify(status="ok", apps=[google] + zola_apps.status(email))
+
+
+@app.route("/connect/canva")
+def connect_canva():
+    import zola_apps
+
+    if not session.get("user_id"):
+        return redirect("/")
+    if not zola_apps.canva_configured():
+        return redirect("/?app_error=" + quote("Canva isn't set up on the server yet (CANVA_CLIENT_ID and CANVA_CLIENT_SECRET)."))
+    url, state, verifier = zola_apps.canva_start(_canva_redirect())
+    session["canva_state"], session["canva_verifier"] = state, verifier
+    return redirect(url)
+
+
+@app.route("/canva/callback")
+def canva_callback():
+    import zola_apps
+
+    email = session.get("user_id")
+    state, verifier = session.pop("canva_state", None), session.pop("canva_verifier", None)
+    if not email:
+        return redirect("/")
+    if request.args.get("error"):
+        return redirect("/?app_error=" + quote("Canva wasn't connected (permission was declined)."))
+    if not state or state != request.args.get("state") or not request.args.get("code"):
+        return redirect("/?app_error=" + quote("The Canva sign-in expired. Try Connect Canva again."))
+    try:
+        zola_apps.canva_finish(email, request.args["code"], verifier, _canva_redirect())
+    except Exception as e:
+        print(f"[Canva] connect failed for {email}: {e!r}")
+        return redirect("/?app_error=" + quote(f"Canva didn't connect: {str(e)[:200]}"))
+    return redirect("/?connected=canva")
+
+
+@app.route("/api/connections/canva", methods=["DELETE"])
+@api
+def disconnect_canva(email):
+    import zola_apps
+
+    zola_apps.canva_disconnect(email)
+    return jsonify(status="ok")
 
 
 @app.route("/api/settings", methods=["GET", "POST"])
@@ -344,6 +460,13 @@ def api_settings(email):
         for key in ("quiet_start", "quiet_end"):
             if isinstance(data.get(key), str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d|", data[key]):
                 changes[key] = data[key]
+        if data.get("live_look") in ("holo", "orb", "video"):
+            changes["live_look"] = data["live_look"]
+        if isinstance(data.get("face_id"), str):
+            fid = data["face_id"].strip()
+            if fid and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", fid):
+                return jsonify(status="error", message="That doesn't look like a Simli face ID (copy it from app.simli.com)."), 400
+            changes["face_id"] = fid
         if data.get("listen_lang") in ("", *cfg.LISTEN_LANGS):
             changes["listen_lang"] = data["listen_lang"]
         if "voice_rate" in data:
@@ -548,6 +671,29 @@ def demo_voice(n):
 
 
 _stt_hits: dict[str, list[float]] = {}
+
+
+_face_hits: dict = {}
+
+
+@app.route("/api/face/token", methods=["POST"])
+@api
+def api_face_token(email):
+    """A one-session pass for the talking face (the Simli key stays on the server)."""
+    if not zola_face.allowed(email):
+        return jsonify(status="error", message="The talking face isn't set up for your account."), 404
+    now = time.time()
+    hits = [t for t in _face_hits.get(email, []) if now - t < 3600]
+    if len(hits) >= 30:
+        return jsonify(status="error", message="Too many face sessions this hour. Try again later."), 429
+    _face_hits[email] = hits + [now]
+    face = zola_face.face_for(user_settings(email))
+    try:
+        token = zola_face.session_token(face)
+    except ValueError as e:
+        print(f"[Face] token failed for {email}: {e}")
+        return jsonify(status="error", message=str(e)), 502
+    return jsonify(status="success", session_token=token, face_id=face)
 
 
 @app.route("/api/stt/token", methods=["POST"])

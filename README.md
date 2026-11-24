@@ -42,12 +42,26 @@ Render → New → PostgreSQL. Copy its **Internal Database URL**.
 | Variable | Required | Value |
 |---|---|---|
 | `FLASK_SECRET_KEY` | yes | A long random string: `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `GROQ_API_KEY` | yes | Your new Groq key |
+| `ANTHROPIC_API_KEY` | recommended | Your Claude API key (console.anthropic.com > API keys). With it, Claude Haiku 5.5 does the chatting and reads photos |
+| `CLAUDE_MODEL` | optional | Default `claude-haiku-5-5` |
+| `CLAUDE_EFFORT` | optional | How hard Claude thinks: `low` (default, fastest, best for voice), `medium` or `high` |
+| `GROQ_API_KEY` | recommended | Groq key. With Claude on, Groq screens new email and is the backup if Claude is busy. Without Claude, Groq does everything |
 | `DATABASE_URL` | yes | The Postgres Internal Database URL |
 | `GOOGLE_CLIENT_SECRETS_JSON` | yes* | The whole contents of `client_secrets.json` (*or upload it as a Secret File named `client_secrets.json`) |
 | `OAUTH_REDIRECT_URI` | optional | Defaults to Render's own URL + `/oauth2callback`, i.e. `https://zola-deploy.onrender.com/oauth2callback`. Whatever it is must be listed in Google Cloud Console → your OAuth client → Authorized redirect URIs. |
 | `FIREFLIES_API_KEY` | optional | Your new Fireflies key |
 | `FIREFLIES_OWNER_EMAILS` | optional | Emails allowed to use the meeting notetaker, comma-separated. The key is for one Fireflies account, so only these people get it. If you leave it empty, Zola uses `ZOLA_ADMIN_EMAILS`, or your sign-in when `ALLOWED_EMAILS` has just one address. |
+| `ZOLA_OWNER_EMAILS` | optional | Who can use Notion, Figma and Trello (one key each for your accounts). Empty = `ZOLA_ADMIN_EMAILS`, or your sign-in when `ALLOWED_EMAILS` has one address. |
+| `NOTION_API_KEY` | optional | Notion internal integration secret |
+| `NOTION_PARENT_PAGE` | optional | Link to the Notion page new pages go under when you don't name one |
+| `FIGMA_TOKEN` | optional | Figma personal access token (expires within 90 days) |
+| `FIGMA_TEAM_ID` | optional | The number after `/team/` in your Figma team link, so Zola can list projects and files |
+| `TRELLO_API_KEY`, `TRELLO_TOKEN` | optional | From trello.com/power-ups/admin |
+| `CANVA_CLIENT_ID`, `CANVA_CLIENT_SECRET` | optional | From your Canva integration; each person then taps Connect Canva in Settings > Apps |
+| `SIMLI_API_KEY` | optional | Turns on the realistic talking face in live voice (simli.com). Only the owner account (`ZOLA_OWNER_EMAILS`) gets it |
+| `SIMLI_FACE_ID` | optional | Default face. Each person can also paste their own face ID in Settings > Voice |
+| `SIMLI_IDLE_SECONDS` | optional | Close the face after this many quiet seconds (default 120). Simli bills per minute it's open |
+| `SIMLI_MAX_MINUTES` | optional | Longest single face session (default 30) |
 | `ALLOWED_EMAILS` | optional | Comma-separated list of who may sign in. Empty means any Google account. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | optional | For phone push notifications later (or Secret File `firebase_service_account.json`) |
 | `LLM_MODEL` | optional | Main model. Defaults to `openai/gpt-oss-120b`. **If you set `GROQ_MODEL=qwen/qwen3.8-27b` on Render before, delete it** (see "AI model" below) |
@@ -86,7 +100,10 @@ Keep `--workers 1`, because the reminder engine runs inside the web process and 
 ### Voice
 Replies are read aloud with natural neural voices generated on the server (free Microsoft voices via `edge-tts`, including Nigerian English voices Ezinne and Abeo). Users pick a voice and speed in Settings. If the server voice fails, the browser's built-in voice takes over automatically.
 
-### AI model and rate limits
+### AI model
+With `ANTHROPIC_API_KEY` set, Zola uses **Claude Haiku 5.5** (`claude-haiku-5-5`) for chat, voice and photos. Groq's free `openai/gpt-oss-20b` keeps screening new email (it runs every few minutes all day, so it stays on the free model), and Groq's `openai/gpt-oss-120b` takes over automatically if Claude is overloaded or the Claude account runs out of credit. `/setup-check` confirms the key and model. Haiku 5.5 doesn't accept temperature settings, and it thinks before answering; Zola sets `effort` to `low` so replies stay quick.
+
+### Groq rate limits (when not using Claude)
 On Groq's free plan each model has its own small per-minute and per-day token allowance, and an assistant with ~25 tools plus chat history uses a lot of tokens per message. That's what caused the "limit" errors. Zola now:
 - uses Groq's **production** models: `openai/gpt-oss-120b` for chat and `openai/gpt-oss-20b` for email screening and as the backup;
 - switches to the backup model automatically when the main one is rate limited, continuing the same request;
@@ -142,3 +159,34 @@ Ask Zola things like "join my meeting", "join my 3pm design review", "join all m
 - If the meeting has a waiting room, admit **Fireflies.ai Notetaker**.
 - Fireflies allows 3 join requests every 20 minutes. Zola says so when the limit is hit.
 - `/setup-check` shows whether the Fireflies key works and who can use the notetaker.
+
+## Connecting your apps
+
+Settings > Apps shows what's connected. `/setup-check` tests every key.
+
+**Google (Docs, Sheets, Slides, Forms, Tasks, Contacts, YouTube Music).** In Google Cloud Console > APIs & Services > Library, enable: Google Docs API, Google Sheets API, Google Slides API, Google Forms API, Google Tasks API, People API and YouTube Data API v3. Then in Zola open Settings > Apps, tap **Reconnect Google** and tick every box. Until you reconnect, Gmail, Calendar and Drive keep working; Zola says when something needs the new permission.
+
+**Notion.** Go to notion.so/profile/integrations > New integration (Internal), name it Zola, copy the secret into `NOTION_API_KEY`. In Notion, open each top page Zola should use, click ... > Connections and add Zola (sub-pages are included).
+
+**Figma.** Figma > Settings > Security > Generate new token. Give it read access to file content, file metadata and projects, and read/write for comments. Put it in `FIGMA_TOKEN`. Figma tokens last at most 90 days; `/setup-check` tells you when it stops working. Figma's API can read files, export frames and comment, but it can't edit designs.
+
+**Trello.** At trello.com/power-ups/admin create a Power-Up (any name), open API key, copy the key into `TRELLO_API_KEY`, then click the Token link next to it, allow access and copy the token into `TRELLO_TOKEN`.
+
+**Canva.** Your Canva account needs two-step verification on. At canva.com/developers > Your integrations > Create an integration, choose **Public** (it stays in draft, which works for your own account without review). Under Scopes tick design:meta (read), design:content (read and write) and profile (read). Under Authentication add the redirect URL that `/setup-check` shows (`https://<your app>/canva/callback`). Generate a client secret and put the ID and secret in `CANVA_CLIENT_ID` and `CANVA_CLIENT_SECRET`. Then in Zola tap Settings > Apps > **Connect Canva**. "Draft a design from a brief" uses Canva's AI and your Canva AI credits.
+
+## Live voice look
+
+Settings > Voice > Live voice look chooses what you see while you talk to Zola:
+- **Holographic face** (default): a glowing wireframe head drawn on your device. It blinks, glances around, looks up while thinking, and moves its lips with Zola's voice. Free, no extra service.
+- **Glowing orb**: the original pulsing core.
+- **Realistic face (Simli)**: only offered when `SIMLI_API_KEY` is set (see below). If it can't start, the holographic face takes over.
+
+## Talking face (live voice)
+
+With `SIMLI_API_KEY` set, live voice shows a realistic face that speaks Zola's replies with matching lip movement. Zola still does the thinking (Claude) and the voice (your chosen voice); Simli only draws the face, and its video carries the voice in sync.
+
+1. Sign up at app.simli.com and copy your API key into `SIMLI_API_KEY` on Render.
+2. Pick a face, or make one from a photo, at app.simli.com, and copy its face ID. Put it in `SIMLI_FACE_ID` on Render or paste it in Zola under Settings > Voice > Talking face.
+3. In Settings > Voice, set Live voice look to Realistic face. Then open live voice. The face connects while you talk (a second or two), so it's ready when Zola answers.
+
+The face closes when you end live voice, when you close the tab, or after 2 quiet minutes, so you only pay while you're using it. If it can't start, live voice carries on with the voice only and tells you why. Settings > Voice has a switch to turn it off.

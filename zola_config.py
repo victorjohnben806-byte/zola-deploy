@@ -26,6 +26,22 @@ LLM_MODEL = os.getenv("LLM_MODEL") or os.getenv("GROQ_MODEL") or ("openai/gpt-os
 LLM_FALLBACK_MODELS = _list(os.getenv("LLM_FALLBACK_MODELS", "openai/gpt-oss-20b" if _GROQ else ""))
 LLM_TRIAGE_MODEL = os.getenv("LLM_TRIAGE_MODEL") or os.getenv("GROQ_TRIAGE_MODEL") or ("openai/gpt-oss-20b" if _GROQ else LLM_MODEL)
 LLM_VISION_MODEL = os.getenv("LLM_VISION_MODEL") or os.getenv("GROQ_VISION_MODEL") or ("qwen/qwen3.8-27b" if _GROQ else LLM_MODEL)
+
+# ---- Claude (Anthropic). With ANTHROPIC_API_KEY set, Claude does the chatting and reads photos.
+# Groq (if GROQ_API_KEY is set) screens new email, which runs all day and is cheapest there,
+# and stands in for Claude if Anthropic is busy or down.
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
+# How hard Claude thinks before answering: low | medium | high. Low is fastest, which suits voice.
+CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "low")
+USE_CLAUDE = bool(ANTHROPIC_API_KEY) and bool(CLAUDE_MODEL)
+if USE_CLAUDE:
+    _groq_ok = _GROQ and bool(os.getenv("GROQ_API_KEY"))
+    _groq_main = LLM_MODEL if not LLM_MODEL.startswith("claude") else "openai/gpt-oss-120b"
+    LLM_MODEL = CLAUDE_MODEL
+    LLM_FALLBACK_MODELS = _list(os.getenv("CLAUDE_FALLBACK_MODELS", _groq_main if _groq_ok else ""))
+    LLM_TRIAGE_MODEL = (os.getenv("LLM_TRIAGE_MODEL") or os.getenv("GROQ_TRIAGE_MODEL") or "openai/gpt-oss-20b") if _groq_ok else CLAUDE_MODEL
+    LLM_VISION_MODEL = os.getenv("CLAUDE_VISION_MODEL", CLAUDE_MODEL)
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS") or "2048")
 LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low")  # gpt-oss: low | medium | high
 # How much past conversation is sent with each request (characters, ~4 per token)
@@ -71,6 +87,8 @@ DEFAULT_SETTINGS = {
     "email_alerts": "smart", "alert_criteria": "", "voice": TTS_DEFAULT_VOICE, "voice_rate": 0,
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
     "listen_lang": "",  # speech recognition accent for voice input; "" = pick from the browser and timezone
+    "live_look": "holo",  # live voice shows: holo (holographic face), orb, or video (realistic Simli face)
+    "face_id": "",  # Simli face; "" = SIMLI_FACE_ID or Simli's default
 }
 
 # Accents offered for voice input (browser speech recognition)
@@ -80,13 +98,15 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 
 # Comma-separated. Empty = any Google account may sign in.
 ALLOWED_EMAILS = {e.strip().lower() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()}
-# Fireflies uses ONE account-wide API key, so only these users get the meeting tools.
-# If not set: the admins, or the only allowed sign-in when Zola is for one person.
-FIREFLIES_OWNER_EMAILS = (
-    {e.strip().lower() for e in os.getenv("FIREFLIES_OWNER_EMAILS", "").split(",") if e.strip()}
-    or set(ADMIN_EMAILS)
-    or (set(ALLOWED_EMAILS) if len(ALLOWED_EMAILS) == 1 else set())
-)
+def _emails(name: str) -> set:
+    return {e.strip().lower() for e in os.getenv(name, "").split(",") if e.strip()}
+
+
+# Notion, Figma, Trello and Fireflies use ONE account-wide key each (set on Render), so only
+# these people get those tools. If not set: the admins, or the only allowed sign-in when
+# Zola is for one person.
+OWNER_EMAILS = _emails("ZOLA_OWNER_EMAILS") or set(ADMIN_EMAILS) or (set(ALLOWED_EMAILS) if len(ALLOWED_EMAILS) == 1 else set())
+FIREFLIES_OWNER_EMAILS = _emails("FIREFLIES_OWNER_EMAILS") or OWNER_EMAILS
 
 ENGINE_ENABLED = os.getenv("ZOLA_DISABLE_ENGINE", "").lower() not in ("1", "true", "yes")
 ENGINE_INTERVAL_SECONDS = int(os.getenv("ZOLA_ENGINE_INTERVAL", "30"))
@@ -99,8 +119,22 @@ SCOPES = [
     "https://www.googleapis.com/auth/userinfo.profile",
     "https://mail.google.com/",
     "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/drive",  # also covers Docs, Sheets, Slides and Forms
+    "https://www.googleapis.com/auth/tasks",
+    "https://www.googleapis.com/auth/contacts",
+    "https://www.googleapis.com/auth/contacts.other.readonly",
+    "https://www.googleapis.com/auth/youtube",
 ]
+# Friendly names, used when a permission is missing and Google needs reconnecting.
+SCOPE_NAMES = {
+    "https://mail.google.com/": "Gmail",
+    "https://www.googleapis.com/auth/calendar": "Calendar",
+    "https://www.googleapis.com/auth/drive": "Drive, Docs, Sheets, Slides and Forms",
+    "https://www.googleapis.com/auth/tasks": "Google Tasks",
+    "https://www.googleapis.com/auth/contacts": "Contacts",
+    "https://www.googleapis.com/auth/contacts.other.readonly": "people you've emailed",
+    "https://www.googleapis.com/auth/youtube": "YouTube Music",
+}
 
 _SECRET_DIRS = ["/etc/secrets", os.path.dirname(os.path.abspath(__file__))]
 
@@ -137,3 +171,20 @@ def tz(name: str | None) -> ZoneInfo:
         return ZoneInfo(name or DEFAULT_TIMEZONE)
     except Exception:
         return ZoneInfo(DEFAULT_TIMEZONE)
+
+# ---------------------------------------------------------------- other apps
+NOTION_API_KEY = os.getenv("NOTION_API_KEY", "")
+NOTION_PARENT_PAGE = os.getenv("NOTION_PARENT_PAGE", "")  # where new pages go if no page is named
+FIGMA_TOKEN = os.getenv("FIGMA_TOKEN", "")
+FIGMA_TEAM_ID = os.getenv("FIGMA_TEAM_ID", "")  # optional: lets Zola list your Figma projects and files
+TRELLO_API_KEY = os.getenv("TRELLO_API_KEY", "")
+TRELLO_TOKEN = os.getenv("TRELLO_TOKEN", "")
+CANVA_CLIENT_ID = os.getenv("CANVA_CLIENT_ID", "")
+CANVA_CLIENT_SECRET = os.getenv("CANVA_CLIENT_SECRET", "")
+CANVA_SCOPES = "design:meta:read design:content:read design:content:write profile:read"
+
+# ---------------------------------------------------------------- talking face (Simli)
+SIMLI_API_KEY = os.getenv("SIMLI_API_KEY", "")
+SIMLI_FACE_ID = os.getenv("SIMLI_FACE_ID", "")
+SIMLI_MAX_MINUTES = int(os.getenv("SIMLI_MAX_MINUTES", "30"))  # longest single live-voice session with the face
+SIMLI_IDLE_SECONDS = int(os.getenv("SIMLI_IDLE_SECONDS", "120"))  # face closes after this long with nothing said
