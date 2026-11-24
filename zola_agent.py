@@ -462,19 +462,6 @@ def _headers(msg: dict) -> dict:
     return {h["name"].lower(): h["value"] for h in (msg.get("payload") or {}).get("headers", [])}
 
 
-def _fireflies(query: str, variables: dict) -> str:
-    key = os.getenv("FIREFLIES_API_KEY")
-    if not key:
-        return "Fireflies is not configured (FIREFLIES_API_KEY missing)."
-    r = requests.post(
-        "https://api.fireflies.ai/graphql",
-        json={"query": query, "variables": variables},
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        timeout=30,
-    )
-    return r.text
-
-
 def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: dict) -> list:
     user_tz = user.get("timezone") or cfg.DEFAULT_TIMEZONE
 
@@ -1008,25 +995,98 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         search_emails, read_email, draft_email, send_email,
     ]
 
-    # ---------------- fireflies (account-wide key -> owners only)
+    # ---------------- meeting notetaker (Fireflies: one account-wide key -> owners only)
     if email.lower() in cfg.FIREFLIES_OWNER_EMAILS:
+        import zola_meetings as zm
 
-        def fireflies_join_meeting(meeting_url: str, title: str = "Zola meeting notes") -> str:
-            """Send the Fireflies notetaker bot into a live meeting (Google Meet / Zoom / Teams link)."""
-            q = "mutation AddToLiveMeeting($meetingLink: String!, $title: String) { addToLiveMeeting(meeting_link: $meetingLink, title: $title) { success } }"
-            return _fireflies(q, {"meetingLink": meeting_url, "title": title})
+        def _local(dt: datetime) -> str:
+            return dt.astimezone(cfg.tz(user_tz)).strftime("%a %d %b, %H:%M")
 
-        def fireflies_recent_meetings(limit: int = 5) -> str:
-            """Get recent Fireflies meeting transcripts: titles, dates, overviews and action items."""
-            q = "query Transcripts($limit: Int) { transcripts(limit: $limit) { id title date summary { overview action_items } } }"
-            return _fireflies(q, {"limit": max(1, min(int(limit), 20))})
+        def _event_times(e: dict):
+            s, en = e.get("start", {}), e.get("end", {})
+            if not s.get("dateTime"):
+                return None, None  # all-day events have no meeting time
+            return parse_dt(s["dateTime"], user_tz), parse_dt(en.get("dateTime") or s["dateTime"], user_tz)
 
-        def fireflies_leave_meeting(meeting_url: str) -> str:
-            """Make the Fireflies bot leave a live meeting."""
-            q = "mutation StopLiveMeeting($meetingLink: String!) { stopLiveMeeting(meeting_link: $meetingLink) { success } }"
-            return _fireflies(q, {"meetingLink": meeting_url})
+        def join_meeting(meeting_link: str = "", which: str = "", all_today: bool = False) -> str:
+            """Send the Fireflies notetaker into a meeting so it records, transcribes and summarises it.
+            meeting_link: a Google Meet / Zoom / Teams link (pasted text is fine; the link is picked out).
+            Without a link, Zola uses the calendar: the meeting happening now, or the next one with a video
+            link. which: words from the meeting title to pick a specific one (e.g. "design review").
+            If the meeting starts later, the notetaker is scheduled to join at its start time.
+            all_today=True schedules the notetaker for every remaining meeting with a video link today."""
+            if meeting_link:
+                link = zm.find_link(meeting_link)
+                if not link:
+                    return ("NOT JOINED: that doesn't look like a meeting link. It needs to be a Google Meet, Zoom, "
+                            "Teams or Webex link, such as https://meet.google.com/abc-defg-hij.")
+                ok, msg = zm.join_now(link, which or "Meeting notes")
+                return msg if ok else f"NOT JOINED: {msg}"
 
-        tools += [fireflies_join_meeting, fireflies_recent_meetings, fireflies_leave_meeting]
+            now = datetime.now(timezone.utc)
+            local_now = now.astimezone(cfg.tz(user_tz))
+            end_of_day = local_now.replace(hour=23, minute=59, second=59)
+            args = {
+                "calendarId": "primary", "timeMin": (now - timedelta(hours=4)).isoformat(),
+                "timeMax": (end_of_day if all_today else now + timedelta(hours=36)).isoformat(),
+                "singleEvents": True, "orderBy": "startTime", "maxResults": 50,
+            }
+            if which:
+                args["q"] = which
+            events = services.calendar.events().list(**args).execute().get("items", [])
+            found = []
+            for e in events:
+                if e.get("status") == "cancelled":
+                    continue
+                me = next((a for a in e.get("attendees", []) if a.get("self")), None)
+                if me and me.get("responseStatus") == "declined":
+                    continue
+                start, end = _event_times(e)
+                link = zm.event_link(e)
+                if start and link and end > now:
+                    found.append((start, end, link, e.get("summary") or "Meeting"))
+            if not found:
+                what = f" matching '{which}'" if which else ""
+                return (f"No meeting{what} with a video link is happening now or coming up. If it's not on the "
+                        "calendar, paste the meeting link and Zola will send the notetaker in.")
+
+            def handle(start, end, link, title) -> str:
+                if start - now <= timedelta(minutes=3):
+                    ok, msg = zm.join_now(link, title)
+                    return msg if ok else f"NOT JOINED '{title}': {msg}"
+                zm.schedule(email, link, title, start)
+                return f"Scheduled: the notetaker will join '{title}' at {_local(start)}."
+
+            if all_today:
+                return "\n".join(handle(*f) for f in found)
+            live = [f for f in found if f[0] <= now + timedelta(minutes=3)]
+            return handle(*(live[0] if live else found[0]))
+
+        def scheduled_meeting_joins() -> str:
+            """List the meetings the notetaker is scheduled to join."""
+            items = zm.scheduled(email)
+            if not items:
+                return "The notetaker isn't scheduled for any meetings."
+            return "\n".join(f"- {i['title']} at {_local(datetime.fromisoformat(i['start']))} (id {i['id']})" for i in items)
+
+        def cancel_meeting_join(which: str = "") -> str:
+            """Stop the notetaker from joining a scheduled meeting. which: words from the title, an id,
+            or "all"."""
+            gone = zm.cancel(email, which)
+            if not gone:
+                return "Nothing matched. Use scheduled_meeting_joins to see what's scheduled."
+            return "Cancelled the notetaker for: " + ", ".join(i["title"] for i in gone)
+
+        def leave_meeting(meeting_link: str) -> str:
+            """Make the notetaker leave a live meeting."""
+            link = zm.find_link(meeting_link) or meeting_link
+            return zm.leave(link)
+
+        def recent_meeting_notes(limit: int = 5) -> str:
+            """Summaries and action items from recently recorded meetings."""
+            return zm.recent(limit)
+
+        tools += [join_meeting, scheduled_meeting_joins, cancel_meeting_join, leave_meeting, recent_meeting_notes]
 
     # ---------------- admin only: early-access sign-ups from the landing page
     if email.lower() in cfg.ADMIN_EMAILS:

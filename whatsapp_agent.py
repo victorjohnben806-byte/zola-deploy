@@ -266,7 +266,23 @@ def setup_check():
             row(False, "Database saving", f"fails ({type(e).__name__}: {str(e)[:160]})")
     else:
         row(False, "DATABASE_URL", "not set - data is wiped on every redeploy")
-    row(True, "Allowed sign-ins", ", ".join(sorted(cfg.ALLOWED_EMAILS)) if cfg.ALLOWED_EMAILS else "anyone with a Google account (who is a test user in Google Cloud)")
+    def _mask(e: str) -> str:
+        # this page is public: never print full email addresses
+        name, _, domain = e.partition("@")
+        return f"{name[:1]}***@{domain}"
+
+    row(True, "Allowed sign-ins", ", ".join(_mask(e) for e in sorted(cfg.ALLOWED_EMAILS)) if cfg.ALLOWED_EMAILS else "anyone with a Google account (who is a test user in Google Cloud)")
+    import zola_meetings
+
+    if zola_meetings.configured():
+        ok, note = zola_meetings.check_key()
+        row(ok, "Fireflies (meeting notetaker)", note)
+        if cfg.FIREFLIES_OWNER_EMAILS:
+            row(True, "Who can use the notetaker", ", ".join(_mask(e) for e in sorted(cfg.FIREFLIES_OWNER_EMAILS)))
+        else:
+            row(False, "Who can use the notetaker", "nobody yet: add FIREFLIES_OWNER_EMAILS with your email address")
+    else:
+        row(True, "Fireflies (meeting notetaker)", "not set up (optional): add FIREFLIES_API_KEY to let Zola send a notetaker into meetings")
     row(True, "Python", platform.python_version())
     return Response("Zola setup check\n\n" + "\n".join(lines) + "\n", mimetype="text/plain")
 

@@ -242,6 +242,14 @@ def _loop():
                     zola_routines.run_in_background(email, routine)
             except Exception as e:
                 print(f"[Engine] Routines failed for {email}: {e}")
+            try:
+                import zola_meetings
+
+                for job in zola_meetings.claim_due(email):
+                    ok, msg = zola_meetings.join_now(job["link"], job["title"])
+                    notify(email, "Notetaker joining" if ok else "Notetaker couldn't join", msg if ok else f"'{job['title']}': {msg}", "meeting")
+            except Exception as e:
+                print(f"[Engine] Meeting joins failed for {email}: {e}")
             if tick % EMAIL_CHECK_EVERY == 1:
                 try:
                     check_inbox(email)

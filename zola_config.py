@@ -81,7 +81,12 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 # Comma-separated. Empty = any Google account may sign in.
 ALLOWED_EMAILS = {e.strip().lower() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()}
 # Fireflies uses ONE account-wide API key, so only these users get the meeting tools.
-FIREFLIES_OWNER_EMAILS = {e.strip().lower() for e in os.getenv("FIREFLIES_OWNER_EMAILS", "").split(",") if e.strip()}
+# If not set: the admins, or the only allowed sign-in when Zola is for one person.
+FIREFLIES_OWNER_EMAILS = (
+    {e.strip().lower() for e in os.getenv("FIREFLIES_OWNER_EMAILS", "").split(",") if e.strip()}
+    or set(ADMIN_EMAILS)
+    or (set(ALLOWED_EMAILS) if len(ALLOWED_EMAILS) == 1 else set())
+)
 
 ENGINE_ENABLED = os.getenv("ZOLA_DISABLE_ENGINE", "").lower() not in ("1", "true", "yes")
 ENGINE_INTERVAL_SECONDS = int(os.getenv("ZOLA_ENGINE_INTERVAL", "30"))

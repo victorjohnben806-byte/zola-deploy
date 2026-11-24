@@ -47,7 +47,7 @@ Render → New → PostgreSQL. Copy its **Internal Database URL**.
 | `GOOGLE_CLIENT_SECRETS_JSON` | yes* | The whole contents of `client_secrets.json` (*or upload it as a Secret File named `client_secrets.json`) |
 | `OAUTH_REDIRECT_URI` | optional | Defaults to Render's own URL + `/oauth2callback`, i.e. `https://zola-deploy.onrender.com/oauth2callback`. Whatever it is must be listed in Google Cloud Console → your OAuth client → Authorized redirect URIs. |
 | `FIREFLIES_API_KEY` | optional | Your new Fireflies key |
-| `FIREFLIES_OWNER_EMAILS` | optional | Emails allowed to use the Fireflies tools, comma-separated. The key is for one Fireflies account, so without this anyone who signed in could read your meeting notes. |
+| `FIREFLIES_OWNER_EMAILS` | optional | Emails allowed to use the meeting notetaker, comma-separated. The key is for one Fireflies account, so only these people get it. If you leave it empty, Zola uses `ZOLA_ADMIN_EMAILS`, or your sign-in when `ALLOWED_EMAILS` has just one address. |
 | `ALLOWED_EMAILS` | optional | Comma-separated list of who may sign in. Empty means any Google account. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | optional | For phone push notifications later (or Secret File `firebase_service_account.json`) |
 | `LLM_MODEL` | optional | Main model. Defaults to `openai/gpt-oss-120b`. **If you set `GROQ_MODEL=qwen/qwen3.8-27b` on Render before, delete it** (see "AI model" below) |
@@ -132,3 +132,13 @@ Without `DATABASE_URL`, local data goes in `zola_local.sqlite` and `chat_history
 
 ## Never commit
 `client_secrets.json`, `credentials.json`, `firebase_service_account.json`, `tokens/`, `database.json`, `*.sqlite`. All are listed in `.gitignore`.
+
+## Meeting notetaker (Fireflies)
+
+Ask Zola things like "join my meeting", "join my 3pm design review", "join all my meetings today", or paste a Zoom, Meet or Teams link.
+
+- A meeting that's happening now (or starts within 3 minutes) gets the notetaker straight away.
+- A later meeting is scheduled, and the notetaker joins a minute before it starts. "What meetings is the notetaker joining?" lists them; "don't join the design review" cancels one.
+- If the meeting has a waiting room, admit **Fireflies.ai Notetaker**.
+- Fireflies allows 3 join requests every 20 minutes. Zola says so when the limit is hit.
+- `/setup-check` shows whether the Fireflies key works and who can use the notetaker.
