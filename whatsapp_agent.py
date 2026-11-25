@@ -271,6 +271,7 @@ def setup_check():
     row(bool(os.getenv("FLASK_SECRET_KEY")), "FLASK_SECRET_KEY", "set" if os.getenv("FLASK_SECRET_KEY") else "missing")
     if cfg.USE_CLAUDE:
         row(True, "AI model", f"Claude ({cfg.LLM_MODEL}, effort {cfg.CLAUDE_EFFORT}) for chat and photos; "
+            f"specialist agents: {cfg.AGENT_MODEL or cfg.LLM_MODEL}; "
             f"email screening: {cfg.LLM_TRIAGE_MODEL}; backup: {', '.join(cfg.LLM_FALLBACK_MODELS) or 'none (add GROQ_API_KEY for one)'}")
         try:
             import langchain_anthropic  # noqa: F401
@@ -278,19 +279,24 @@ def setup_check():
             row(True, "langchain-anthropic", "installed")
         except ImportError:
             row(False, "langchain-anthropic", "not installed - make sure requirements.txt has langchain-anthropic, then redeploy")
-        try:  # free call: confirms the key works and the model name exists
-            r = requests.get(f"https://api.anthropic.com/v1/models/{cfg.LLM_MODEL}", timeout=15,
-                             headers={"x-api-key": cfg.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"})
-            if r.status_code == 200:
-                row(True, "ANTHROPIC_API_KEY", f"works, and {cfg.LLM_MODEL} is available")
-            elif r.status_code in (401, 403):
-                row(False, "ANTHROPIC_API_KEY", "rejected - copy the key again from console.anthropic.com > API keys")
-            elif r.status_code == 404:
-                row(False, "CLAUDE_MODEL", f"Anthropic doesn't know '{cfg.LLM_MODEL}' - check the spelling (claude-haiku-5-5)")
-            else:
-                row(False, "ANTHROPIC_API_KEY", f"Anthropic answered {r.status_code}")
-        except Exception as e:
-            row(False, "ANTHROPIC_API_KEY", f"couldn't reach Anthropic ({type(e).__name__})")
+        for setting, model in (("CLAUDE_MODEL", cfg.LLM_MODEL), ("AGENT_MODEL", cfg.AGENT_MODEL)):
+            if not model or (setting == "AGENT_MODEL" and model == cfg.LLM_MODEL) or not model.startswith("claude"):
+                continue
+            try:  # free call: confirms the key works and the model name exists
+                r = requests.get(f"https://api.anthropic.com/v1/models/{model}", timeout=15,
+                                 headers={"x-api-key": cfg.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"})
+                if r.status_code == 200:
+                    row(True, "ANTHROPIC_API_KEY" if setting == "CLAUDE_MODEL" else "AGENT_MODEL", f"works, and {model} is available")
+                elif r.status_code in (401, 403):
+                    row(False, "ANTHROPIC_API_KEY", "rejected - copy the key again from console.anthropic.com > API keys")
+                    break
+                elif r.status_code == 404:
+                    row(False, setting, f"Anthropic doesn't know '{model}' - check the spelling")
+                else:
+                    row(False, "ANTHROPIC_API_KEY", f"Anthropic answered {r.status_code}")
+            except Exception as e:
+                row(False, "ANTHROPIC_API_KEY", f"couldn't reach Anthropic ({type(e).__name__})")
+                break
     elif cfg.LLM_PROVIDER == "groq":
         row(bool(os.getenv("GROQ_API_KEY")), "GROQ_API_KEY", "set" if os.getenv("GROQ_API_KEY") else "missing - Zola can't think without it (or add ANTHROPIC_API_KEY to use Claude)")
     try:

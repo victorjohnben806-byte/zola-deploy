@@ -1433,21 +1433,30 @@ def run_specialist(email: str, ctx: "RequestContext", services, user: dict, agen
     first = (user.get("name") or email.split("@")[0]).split(" ")[0]
     now = datetime.now(cfg.tz(user_tz))
     sys_prompt = zola_agents.prompt(agent, first, now.strftime("%A %d %B %Y, %H:%M"), user_tz, zola_agents.notes(email, agent["name"]))
-    model = cfg.LLM_MODEL
-    llm = zola_llm.chat_model(model, max_tokens=8000, effort=agent.get("effort"))  # CVs and letters are long
+    # stronger model first (AGENT_MODEL), then Zola's own models if it's busy, down or out of credit
+    models = list(dict.fromkeys([m for m in [getattr(cfg, "AGENT_MODEL", ""), *zola_llm.models_for("main")] if m]))
+    report = None
     try:
-        graph = create_react_agent(llm, tools=tools, prompt=sys_prompt, pre_model_hook=_hook_for(model))
-    except TypeError:
-        graph = create_react_agent(llm, tools=tools, prompt=sys_prompt)
-    try:
-        out = graph.invoke({"messages": [HumanMessage(content=task)]}, {"recursion_limit": SPECIALIST_STEPS})
-        report = clean_ai_text(message_text(out["messages"][-1].content)) or "(The agent finished without a report.)"
-    except Exception as e:
-        if type(e).__name__ == "GraphRecursionError":
-            report = "NOT FINISHED: the agent ran out of steps. Some work may be saved; ask it to continue with a narrower task."
-        else:
-            print(f"[Agents] {agent['name']} failed for {email}: {e!r}")
-            report = f"NOT DONE: the {agent.get('title', agent['name'])} agent hit an error ({explain_error(e)})."
+        for n, model in enumerate(models):
+            llm = zola_llm.chat_model(model, max_tokens=8000, effort=agent.get("effort"))  # CVs and letters are long
+            try:
+                graph = create_react_agent(llm, tools=tools, prompt=prompt_for(model, sys_prompt), pre_model_hook=_hook_for(model))
+            except TypeError:
+                graph = create_react_agent(llm, tools=tools, prompt=sys_prompt)
+            try:
+                out = graph.invoke({"messages": [HumanMessage(content=task)]}, {"recursion_limit": SPECIALIST_STEPS})
+                report = clean_ai_text(message_text(out["messages"][-1].content)) or "(The agent finished without a report.)"
+                break
+            except Exception as e:
+                if type(e).__name__ == "GraphRecursionError":
+                    report = "NOT FINISHED: the agent ran out of steps. Some work may be saved; ask it to continue with a narrower task."
+                    break
+                if (zola_llm.is_rate_limit(e) or zola_llm.is_model_unavailable(e)) and n < len(models) - 1:
+                    print(f"[Agents] {model} unavailable for {agent['name']} ({type(e).__name__}); trying {models[n + 1]}")
+                    continue
+                print(f"[Agents] {agent['name']} failed for {email}: {e!r}")
+                report = f"NOT DONE: the {agent.get('title', agent['name'])} agent hit an error ({explain_error(e)})."
+                break
     finally:
         ctx.new_actions.extend(sub.new_actions)  # emails it prepared still need the user's Confirm
     return f"[{agent.get('title', agent['name'])} report]\n{report}"

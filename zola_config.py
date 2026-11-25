@@ -35,6 +35,7 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 # How hard Claude thinks before answering: low | medium | high. Low is fastest, which suits voice.
 CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "low")
 USE_CLAUDE = bool(ANTHROPIC_API_KEY) and bool(CLAUDE_MODEL)
+AGENT_MODEL = os.getenv("AGENT_MODEL", "")  # "" = same as the main model (set below when Claude is on)
 if USE_CLAUDE:
     _groq_ok = _GROQ and bool(os.getenv("GROQ_API_KEY"))
     _groq_main = LLM_MODEL if not LLM_MODEL.startswith("claude") else "openai/gpt-oss-120b"
@@ -42,6 +43,9 @@ if USE_CLAUDE:
     LLM_FALLBACK_MODELS = _list(os.getenv("CLAUDE_FALLBACK_MODELS", _groq_main if _groq_ok else ""))
     LLM_TRIAGE_MODEL = (os.getenv("LLM_TRIAGE_MODEL") or os.getenv("GROQ_TRIAGE_MODEL") or "openai/gpt-oss-20b") if _groq_ok else CLAUDE_MODEL
     LLM_VISION_MODEL = os.getenv("CLAUDE_VISION_MODEL", CLAUDE_MODEL)
+    # Specialist agents (career, leads, research, your own) do fewer, bigger jobs where quality
+    # matters more than speed, so they get the stronger model. Set to claude-haiku-5-5 to save money.
+    AGENT_MODEL = os.getenv("AGENT_MODEL", "claude-sonnet-5-5")
     if not (os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS")):
         LLM_MAX_TOKENS = 4096  # room to write a whole document in one go
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS") or "2048")

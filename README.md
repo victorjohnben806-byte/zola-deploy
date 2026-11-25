@@ -45,6 +45,7 @@ Render → New → PostgreSQL. Copy its **Internal Database URL**.
 | `ANTHROPIC_API_KEY` | recommended | Your Claude API key (console.anthropic.com > API keys). With it, Claude Haiku 5.5 does the chatting and reads photos |
 | `CLAUDE_MODEL` | optional | Default `claude-haiku-5-5` |
 | `CLAUDE_EFFORT` | optional | How hard Claude thinks: `low` (default, fastest, best for voice), `medium` or `high` |
+| `AGENT_MODEL` | optional | Model for the specialist agents (career, leads, research, your own). Default `claude-sonnet-5-5` when Claude is on; set `claude-haiku-5-5` to save money |
 | `GROQ_API_KEY` | recommended | Groq key. With Claude on, Groq screens new email and is the backup if Claude is busy. Without Claude, Groq does everything |
 | `DATABASE_URL` | yes | The Postgres Internal Database URL |
 | `GOOGLE_CLIENT_SECRETS_JSON` | yes* | The whole contents of `client_secrets.json` (*or upload it as a Secret File named `client_secrets.json`) |
