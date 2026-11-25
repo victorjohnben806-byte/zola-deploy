@@ -58,7 +58,7 @@
         let data = {};
         try { data = await res.json(); } catch { data = { status: "error", message: `Server error (${res.status}).` }; }
         if (res.status === 401) {
-            showAuth(data.code === "reauth" ? "Your Google access expired. Please sign in again." : "");
+            showAuth(data.code === "reauth" ? (data.message || "Your Google access expired. Please sign in again.") : "");
             throw new Error(data.message || "Please sign in.");
         }
         if (data.status === "error") throw new Error(data.message || "Something went wrong.");
@@ -344,12 +344,16 @@
         hudState("thinking");
         if (state.live && hud()) { hud().setYou(text); hud().setZola(""); }
         state.abort = new AbortController();
+        let streamed = false;
         try {
-            const data = await api("/api/chat", {
-                method: "POST",
-                signal: state.abort.signal,
-                body: { message: text, chat_id: state.chatId, attachment, timezone: tz(), live: state.live },
-            });
+            const body = { message: text, chat_id: state.chatId, attachment, timezone: tz(), live: state.live };
+            let data;
+            if (state.live && window.ReadableStream && window.TextDecoder) {
+                data = await streamChat(body, state.abort.signal);
+                streamed = true;
+            } else {
+                data = await api("/api/chat", { method: "POST", signal: state.abort.signal, body });
+            }
             typing.remove();
             const firstMessage = state.chatId !== data.chat_id;
             state.chatId = data.chat_id;
@@ -357,7 +361,7 @@
             if (firstMessage) $("chat-title").textContent = data.chat.title;
             addZolaMessage(data.response);
             (data.actions || []).forEach(addActionCard);
-            if (state.live) speak(data.response, null, { captions: true }); // captions appear as each part is spoken
+            if (state.live && !streamed) speak(data.response, null, { captions: true }); // captions appear as each part is spoken
         } catch (e) {
             typing.remove();
             if (e.name === "AbortError") {
@@ -369,7 +373,60 @@
         } finally {
             state.abort = null;
             setBusy(false);
+            if (state.live && !speech) startListening(); // nothing left to say: listen again
         }
+    }
+
+    // Live voice: read the reply as it's written and speak each sentence as soon as it's complete.
+    async function streamChat(body, signal) {
+        const res = await fetch("/api/chat", {
+            method: "POST", signal, credentials: "same-origin",
+            headers: { "X-Requested-With": "zola", "Content-Type": "application/json" },
+            body: JSON.stringify({ ...body, stream: true }),
+        });
+        if (!(res.headers.get("content-type") || "").includes("text/event-stream")) {
+            let data = {};
+            try { data = await res.json(); } catch { data = { message: `Server error (${res.status}).` }; }
+            if (res.status === 401) showAuth(data.code === "reauth" ? (data.message || "") : "");
+            throw new Error(data.message || "Something went wrong.");
+        }
+        const speaker = speakStream({ captions: true });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "", result = null;
+        try {
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buf += decoder.decode(value, { stream: true });
+                let cut;
+                while ((cut = buf.indexOf("\n\n")) >= 0) {
+                    const block = buf.slice(0, cut);
+                    buf = buf.slice(cut + 2);
+                    let ev = "message", payload = "";
+                    for (const line of block.split("\n")) {
+                        if (line.startsWith("event:")) ev = line.slice(6).trim();
+                        else if (line.startsWith("data:")) payload += line.slice(5).trim();
+                    }
+                    if (!payload) continue;
+                    const d = JSON.parse(payload);
+                    if (ev === "text") speaker.push(d.t);
+                    else if (ev === "reset") speaker.reset();
+                    else if (ev === "done") result = d;
+                    else if (ev === "error") {
+                        speaker.cancel();
+                        if (d.code === "reauth") showAuth(d.message || "");
+                        throw new Error(d.message || "Something went wrong.");
+                    }
+                }
+            }
+        } catch (e) {
+            speaker.cancel();
+            throw e;
+        }
+        if (!result) { speaker.cancel(); throw new Error("The reply was cut off. Please try again."); }
+        speaker.end();
+        return result;
     }
 
     function autosize() {
@@ -672,7 +729,8 @@
             hud()?.open({
                 player,
                 voice: voiceLabel(),
-                systems: [["GMAIL", true], ["CALENDAR", true], ["DRIVE", true],
+                systems: [[String(state.me?.ai_model || "").startsWith("claude") ? "CLAUDE" : "AI", true],
+                    ["GMAIL", true], ["CALENDAR", true], ["DRIVE", true], ["MONEY", Boolean(state.me?.money_tracking)],
                     ["ALERTS", s.email_alerts !== "off"], ["PUSH", Boolean(state.pushOn)], ["PHONE", Boolean(s.phone)]],
             });
             showFace(false);
@@ -899,6 +957,87 @@
         if (state.live && !state.busy) startListening();
     }
 
+    // Speak text that is still arriving: push() pieces as they come, end() when it's complete.
+    function speakStream(opts = {}) {
+        stopSpeaking();
+        if (state.live) stopListening(); // don't let Zola hear herself
+        const id = ++speechSeq;
+        speech = { id, btn: null };
+        const caption = (t) => { if (opts.captions && state.live) hud()?.setZola(t); };
+        let raw = "", ended = false, cancelled = false;
+        const chunks = [];
+        let waiters = [];
+        const wake = () => { const w = waiters; waiters = []; w.forEach((r) => r()); };
+        function cut(final) {
+            // whole sentences only; a short first one so speech starts fast
+            for (;;) {
+                const min = chunks.length ? 60 : 8, max = chunks.length ? 320 : 140;
+                const re = /[.!?\n]["')\]]*(\s|$)/g;
+                let m, end = -1;
+                while ((m = re.exec(raw))) {
+                    const e = m.index + m[0].length;
+                    if (e >= min) { end = e; break; }
+                }
+                if (end < 0 && raw.length > max) { const sp = raw.lastIndexOf(" ", max); end = sp > min ? sp + 1 : max; }
+                if (end < 0) break;
+                const piece = plainForSpeech(raw.slice(0, end));
+                raw = raw.slice(end);
+                if (piece) chunks.push(piece);
+            }
+            if (final) { const rest = plainForSpeech(raw); raw = ""; if (rest) chunks.push(rest); }
+        }
+        const next = async (i) => {
+            while (i >= chunks.length && !ended && !cancelled) await new Promise((r) => waiters.push(r));
+            return !cancelled && i < chunks.length ? chunks[i] : null;
+        };
+        (async () => {
+            const useFace = faceReady();
+            const pending = [];
+            const get = (i) => (pending[i] = pending[i] || fetchSpeech(chunks[i], opts, useFace));
+            let said = "", playhead = 0;
+            for (let i = 0; ; i++) {
+                const text = await next(i);
+                if (text === null || id !== speechSeq) break;
+                for (let k = i; k < Math.min(chunks.length, i + 3); k++) get(k).catch(() => {});
+                try {
+                    const audio = await get(i);
+                    if (id !== speechSeq) return;
+                    if (useFace) {
+                        const seconds = await ZolaFace.push(audio);
+                        const now = performance.now() / 1000;
+                        const start = Math.max(playhead, now + ZolaFace.latency);
+                        playhead = start + seconds;
+                        setTimeout(() => { if (id === speechSeq) { hudState("speaking"); said = (said ? said + " " : "") + text; caption(said); } }, Math.max(0, (start - now) * 1000));
+                        continue;
+                    }
+                    hudState("speaking");
+                    said = (said ? said + " " : "") + text;
+                    caption(said);
+                    try { await playUrl(audio, id); } finally { URL.revokeObjectURL(audio); }
+                } catch (e) {
+                    if (id !== speechSeq) return;
+                    if (!warnedFallback) { warnedFallback = true; toast("Using the basic voice", "The AI voice isn't reachable right now, so Zola is using your browser's voice."); }
+                    hudState("speaking");
+                    said = (said ? said + " " : "") + text;
+                    caption(said);
+                    await browserSpeak(text);
+                }
+                if (id !== speechSeq) return;
+            }
+            while (playhead && performance.now() / 1000 < playhead + 0.2) {
+                if (id !== speechSeq) return;
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            if (id === speechSeq && !cancelled) finishSpeaking();
+        })();
+        return {
+            push(t) { if (cancelled || ended) return; raw += t; cut(false); wake(); },
+            reset() { raw = ""; },
+            end() { if (ended) return; cut(true); ended = true; wake(); },
+            cancel() { cancelled = true; ended = true; wake(); if (id === speechSeq) stopSpeaking(); },
+        };
+    }
+
     async function speak(text, btn, opts = {}) {
         const togglingOff = btn && speech && speech.btn === btn;
         stopSpeaking();
@@ -982,9 +1121,33 @@
     // ------------------------------------------------------------ settings
     function showTab(name) {
         document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+        document.querySelector(`.tab[data-tab="${name}"]`)?.scrollIntoView({ inline: "nearest", block: "nearest" });
         document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
         if (name === "routines") loadRoutines();
         if (name === "apps") loadApps();
+        if (name === "memory") loadMemory();
+    }
+
+    async function loadMemory() {
+        const box = $("memory-list");
+        let data;
+        try { data = await api("/api/memory"); } catch (e) { box.innerHTML = `<p class="set-hint">Couldn't load memory: ${escapeHtml(e.message)}</p>`; return; }
+        if (!data.facts.length) {
+            box.innerHTML = `<p class="set-hint">Nothing yet. Tell Zola about yourself, or say "remember that…".</p>`;
+            $("memory-clear").hidden = true;
+            return;
+        }
+        $("memory-clear").hidden = false;
+        const groups = {};
+        data.facts.forEach((f) => (groups[f.cat] = groups[f.cat] || []).push(f));
+        box.innerHTML = Object.keys(data.labels).filter((c) => groups[c]).map((c) =>
+            `<p class="memory-group">${escapeHtml(data.labels[c])}</p>` + groups[c].map((f) =>
+                `<div class="memory-item"><span>${escapeHtml(f.text)}</span><button type="button" data-forget="${escapeHtml(f.id)}" aria-label="Forget: ${escapeHtml(f.text)}">Forget</button></div>`).join("")).join("");
+        box.querySelectorAll("[data-forget]").forEach((b) => b.addEventListener("click", async () => {
+            b.disabled = true;
+            try { await api(`/api/memory/${b.dataset.forget}`, { method: "DELETE" }); b.closest(".memory-item").remove(); }
+            catch (e) { toast("Couldn't forget that", e.message, "error"); b.disabled = false; }
+        }));
     }
 
     async function loadApps() {
@@ -1028,6 +1191,7 @@
         $("look-video").hidden = $("look-video").disabled = !state.me?.live_face;
         $("live-look").value = s.live_look === "video" && !state.me?.live_face ? "holo" : (s.live_look || "holo");
         $("face-id").value = s.face_id || "";
+        $("learn-memory").checked = s.learn_memory !== false;
         showLookHint();
         $("phone").value = s.phone || "";
         $("call-urgent").checked = Boolean(s.call_urgent);
@@ -1071,6 +1235,7 @@
                     voice_rate: Number($("voice-rate").value),
                     listen_lang: $("listen-lang").value,
                     live_look: $("live-look").value,
+                    learn_memory: $("learn-memory").checked,
                     ...(state.me?.live_face ? { face_id: $("face-id").value.trim() } : {}),
                     phone: $("phone").value.trim(),
                     call_urgent: $("call-urgent").checked,
@@ -1395,6 +1560,11 @@
         $("settings-cancel").addEventListener("click", closeSettings);
         $("settings-save").addEventListener("click", () => saveSettings());
         $("live-look").addEventListener("change", showLookHint);
+        $("memory-clear").addEventListener("click", async () => {
+            if (!confirm("Forget everything Zola has learned about you? This can't be undone.")) return;
+            try { await api("/api/memory", { method: "DELETE" }); loadMemory(); toast("Memory cleared", "Zola starts fresh."); }
+            catch (e) { toast("Couldn't clear memory", e.message, "error"); }
+        });
         document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
         $("routine-new").addEventListener("click", () => openRoutineForm(null));
         $("rt-cancel").addEventListener("click", () => { $("routine-form").hidden = true; });

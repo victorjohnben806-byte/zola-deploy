@@ -324,8 +324,8 @@ a { color: var(--accent); }
 .nudge .chip-x .ic { width: 16px; height: 16px; }
 
 /* ---------------- Settings modal */
-.modal { position: fixed; inset: 0; z-index: 65; background: var(--scrim); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 20px; }
-.modal-card { width: 100%; max-width: 560px; max-height: calc(100dvh - 40px); display: flex; flex-direction: column; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow); animation: fadeInScale .2s ease-out both; }
+.modal { position: fixed; inset: 0; z-index: 65; background: var(--scrim); backdrop-filter: blur(4px); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 20px; }
+.modal-card { width: 100%; min-width: 0; max-width: 560px; max-height: calc(100dvh - 40px); display: flex; flex-direction: column; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow); animation: fadeInScale .2s ease-out both; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 12px 24px; }
 .modal-head h2 { font-size: 19px; }
 .modal-body { overflow-y: auto; padding: 0 24px 8px; }
@@ -378,6 +378,13 @@ a { color: var(--accent); }
 .toggle-row strong { display: block; font-size: 14px; }
 .toggle-row small { display: block; font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.45; }
 .test-row { margin-top: 16px; }
+.memory-list { display: grid; gap: 6px; margin: 12px 0; max-height: 46vh; overflow: auto; }
+.memory-group { font-size: 12px; color: var(--text-2); margin: 10px 0 2px; }
+.memory-item { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px 9px 12px; font-size: 14px; line-height: 1.45; }
+.memory-item span { flex: 1; }
+.memory-item button { flex-shrink: 0; background: none; border: 0; color: var(--text-2); cursor: pointer; padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+.memory-item button:hover, .memory-item button:focus-visible { color: var(--danger); background: var(--surface-2, transparent); }
+.danger-text { color: var(--danger); }
 .app-list { display: grid; gap: 8px; }
 .app-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; }
 .app-row strong { font-size: 14px; display: flex; align-items: center; gap: 8px; }
