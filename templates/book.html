@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#F6F7F9">
+    <title>{% if info %}{{ info.title }}{% else %}Booking page not found{% endif %}</title>
+    <link rel="icon" type="image/svg+xml" href="/static/zola-logo.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/book.css?v={{ v }}">
+    {% if info %}<script src="/static/book.js?v={{ v }}" defer></script>{% endif %}
+</head>
+<body>
+{% if not info %}
+<main class="missing">
+    <h1>This booking page isn't available</h1>
+    <p>The link may be wrong, or the page has been turned off. Check with the person who sent it.</p>
+</main>
+{% else %}
+<main class="book" id="book" data-slug="{{ slug }}" data-owner-tz="{{ info.timezone }}" data-lengths="{{ info.lengths|join(',') }}" data-auto="{{ 1 if info.auto else 0 }}">
+    <header class="intro">
+        <div class="avatar" aria-hidden="true">{{ info.name[:1] }}</div>
+        <h1>{{ info.title }}</h1>
+        {% if info.intro %}<p class="lead">{{ info.intro }}</p>{% endif %}
+        <p class="how">{% if info.auto %}Pick a time and you'll get a calendar invite with a video link.{% else %}Pick a time and say what it's about. {{ info.name }} confirms each request, and you'll get an email either way.{% endif %}</p>
+    </header>
+
+    <form class="card" id="book-form" novalidate>
+        <fieldset class="step">
+            <legend>How long?</legend>
+            <div class="lengths" id="lengths" role="radiogroup" aria-label="Meeting length"></div>
+        </fieldset>
+
+        <fieldset class="step">
+            <legend>When?</legend>
+            <p class="tz" id="tz-note"></p>
+            <div class="days" id="days" role="tablist" aria-label="Days"></div>
+            <div class="times" id="times" aria-live="polite"><p class="quiet">Loading free times…</p></div>
+        </fieldset>
+
+        <fieldset class="step" id="details" disabled>
+            <legend>Your details</legend>
+            <p class="picked" id="picked">Pick a time first.</p>
+            <label for="name">Name</label>
+            <input id="name" autocomplete="name" maxlength="80" required>
+            <label for="email">Email</label>
+            <input id="email" type="email" autocomplete="email" maxlength="200" required>
+            <label for="about">What's it about?</label>
+            <textarea id="about" rows="4" maxlength="1000" required placeholder="A line or two helps {{ info.name }} prepare."></textarea>
+            <div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" tabindex="-1" autocomplete="off"></div>
+            <p class="error" id="error" role="alert" hidden></p>
+            <button type="submit" id="submit">{% if info.auto %}Book this time{% else %}Send request{% endif %}</button>
+        </fieldset>
+    </form>
+
+    <section class="card done" id="done" hidden tabindex="-1">
+        <h2 id="done-title">Request sent</h2>
+        <p id="done-text"></p>
+    </section>
+
+    <footer>Scheduling by Zola, {{ info.name }}'s assistant</footer>
+</main>
+{% endif %}
+</body>
+</html>

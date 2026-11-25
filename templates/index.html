@@ -227,6 +227,7 @@
         <div class="tabs" role="tablist">
             <button class="tab active" role="tab" data-tab="alerts">Alerts</button>
             <button class="tab" role="tab" data-tab="routines">Routines</button>
+            <button class="tab" role="tab" data-tab="booking">Requests</button>
             <button class="tab" role="tab" data-tab="calls">Calls</button>
             <button class="tab" role="tab" data-tab="voice">Voice</button>
             <button class="tab" role="tab" data-tab="apps">Apps</button>
@@ -335,6 +336,17 @@
                     <label class="set-label" for="listen-lang">Your accent, for voice input</label>
                     <select id="listen-lang"></select>
                     <p class="set-hint">Helps Zola hear you correctly when you talk to it.</p>
+                    <label class="set-label" for="turn-pause">In live voice, reply when I pause for</label>
+                    <select id="turn-pause">
+                        <option value="fast">A moment (fastest; may cut in if you pause mid-sentence)</option>
+                        <option value="balanced">About half a second (recommended)</option>
+                        <option value="patient">About a second (for long, thoughtful answers)</option>
+                    </select>
+                    <label class="toggle-row"><input type="checkbox" id="voice-interrupt">
+                        <span><strong>Let me interrupt Zola by talking</strong><small>Start speaking while Zola is talking and she stops to listen. If she keeps stopping by herself on loud speakers, turn this off or use headphones.</small></span></label>
+                    <label class="set-label" for="voice-words">Names and words Zola should listen for</label>
+                    <textarea id="voice-words" rows="2" maxlength="600" placeholder="e.g. BONDE, Ugwueze, Ikorodu, Paystack, Chidinma"></textarea>
+                    <p class="set-hint">Separate with commas. Zola already listens for your name, the people and companies it knows about, and your apps.</p>
                 </section>
                 <section class="set-section" id="look-settings">
                     <h3><svg class="ic"><use href="#i-user"/></svg>Live voice look</h3>
@@ -351,6 +363,68 @@
                         <p class="set-hint">Leave empty for the default face, or pick one (or make one from a photo) at app.simli.com and paste its face ID.</p>
                     </div>
                 </section>
+            </div>
+            <!-- Requests from people (and the optional booking page) -->
+            <div class="tab-panel" data-panel="booking" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-mail"/></svg>Requests from people</h3>
+                    <p class="set-help">Instead of "can you do this for me by Friday?" landing on you, people send it to Zola. Zola adds it to your Google Tasks, reminds you before the deadline, and keeps them in your "Requests from people" chat.</p>
+                    <label class="toggle-row"><input type="checkbox" id="rq-enabled">
+                        <span><strong>Turn on my request page</strong><small id="rq-status">Off</small></span></label>
+                    <div class="set-row bk-link" id="rq-link-row" hidden>
+                        <input id="rq-link" readonly aria-label="Your request page link">
+                        <button type="button" class="btn-ghost" data-copy="rq-link">Copy</button>
+                        <a class="btn-ghost" id="rq-open" target="_blank" rel="noopener">Open</a>
+                    </div>
+                    <label class="toggle-row"><input type="checkbox" id="rq-email">
+                        <span><strong>Also take requests by email</strong><small>Mail sent to <span id="rq-alias-text">your +zola address</span> becomes a request</small></span></label>
+                    <div class="set-row bk-link" id="rq-alias-row">
+                        <input id="rq-alias" readonly aria-label="Your +zola email address">
+                        <button type="button" class="btn-ghost" data-copy="rq-alias">Copy</button>
+                    </div>
+                    <label class="toggle-row"><input type="checkbox" id="rq-receipts">
+                        <span><strong>Email people a "got it" note</strong><small>Sent from your Gmail when they leave an email address</small></span></label>
+                    <label class="set-label" for="bk-slug">Link name</label>
+                    <input id="bk-slug" maxlength="40" spellcheck="false" autocomplete="off" placeholder="favour">
+                    <label class="set-label" for="rq-intro">Short note at the top of the page (optional)</label>
+                    <textarea id="rq-intro" rows="2" maxlength="400" placeholder="Send me anything you need from me, with a deadline if there is one."></textarea>
+                    <span class="set-label">Open requests</span>
+                    <div class="request-list" id="rq-list"><p class="set-hint">None yet.</p></div>
+                    <button type="button" class="btn-ghost" id="rq-chat" hidden>Open the Requests chat</button>
+                    <p class="set-hint">Or ask Zola: "what have people asked me to do?" or "I've sent Ada the deck, mark it done and tell her".</p>
+                </section>
+                <details class="set-section bk-more" id="bk-more">
+                    <summary><svg class="ic"><use href="#i-calendar"/></svg>Meeting booking page (optional)</summary>
+                    <p class="set-help">A separate link where people pick a free time on your calendar. Each request waits for your Confirm.</p>
+                    <label class="toggle-row"><input type="checkbox" id="bk-enabled">
+                        <span><strong>Turn on my booking page</strong><small id="bk-status">Off</small></span></label>
+                    <div class="set-row bk-link" id="bk-link-row" hidden>
+                        <input id="bk-link" readonly aria-label="Your booking link">
+                        <button type="button" class="btn-ghost" data-copy="bk-link">Copy</button>
+                        <a class="btn-ghost" id="bk-open" target="_blank" rel="noopener">Open</a>
+                    </div>
+                    <button type="button" class="btn-ghost" id="bk-requests" hidden></button>
+                    <span class="set-label">Days people can book</span>
+                    <div class="day-chips" id="bk-days">
+                        <button type="button" data-day="mon">M</button><button type="button" data-day="tue">T</button><button type="button" data-day="wed">W</button><button type="button" data-day="thu">T</button><button type="button" data-day="fri">F</button><button type="button" data-day="sat">S</button><button type="button" data-day="sun">S</button>
+                    </div>
+                    <span class="set-label">Hours</span>
+                    <div class="set-row"><input type="time" id="bk-start" aria-label="Bookable from"><span class="to">to</span><input type="time" id="bk-end" aria-label="Bookable until"></div>
+                    <span class="set-label">Meeting lengths</span>
+                    <div class="set-row checks" id="bk-lengths"></div>
+                    <div class="form-grid">
+                        <div><label class="set-label" for="bk-notice">Notice (hours)</label><input id="bk-notice" type="number" min="0" max="168"></div>
+                        <div><label class="set-label" for="bk-ahead">Up to (days ahead)</label><input id="bk-ahead" type="number" min="1" max="60"></div>
+                    </div>
+                    <label class="set-label" for="bk-buffer">Gap around other events (minutes)</label>
+                    <input id="bk-buffer" type="number" min="0" max="60">
+                    <label class="toggle-row"><input type="checkbox" id="bk-auto">
+                        <span><strong>Book automatically</strong><small>Skip your Confirm: bookings go straight into your calendar with a Meet link</small></span></label>
+                    <label class="set-label" for="bk-title">Page title</label>
+                    <input id="bk-title" maxlength="80" placeholder="Book time with Favour">
+                    <label class="set-label" for="bk-intro">Short intro (optional)</label>
+                    <textarea id="bk-intro" rows="2" maxlength="400" placeholder="Product design reviews, portfolio chats and project calls."></textarea>
+                </details>
             </div>
             <!-- Memory -->
             <div class="tab-panel" data-panel="memory" hidden>
@@ -396,6 +470,7 @@
         <div class="hud-small">SESSION</div>
         <div class="hud-value" id="hud-session">00:00</div>
         <div class="hud-small">VOICE · <span id="hud-voice"></span></div>
+        <div class="hud-small" id="hud-timing" hidden>REPLY · <span id="hud-timing-val">-</span></div>
     </div>
     <div class="hud-corner br">
         <div class="hud-small">SIGNAL</div>

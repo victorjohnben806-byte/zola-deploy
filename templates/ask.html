@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#F6F7F9">
+    <title>{% if info %}Send {{ info.name }} a request{% else %}Page not found{% endif %}</title>
+    <link rel="icon" type="image/svg+xml" href="/static/zola-logo.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/book.css?v={{ v }}">
+    {% if info %}<script src="/static/ask.js?v={{ v }}" defer></script>{% endif %}
+</head>
+<body>
+{% if not info %}
+<main class="missing">
+    <h1>This page isn't available</h1>
+    <p>The link may be wrong, or the page has been turned off. Check with the person who sent it.</p>
+</main>
+{% else %}
+<main class="book ask" id="ask" data-slug="{{ slug }}">
+    <header class="intro">
+        <div class="avatar" aria-hidden="true">{{ info.name[:1] }}</div>
+        <h1>Send {{ info.name }} a request</h1>
+        {% if info.intro %}<p class="lead">{{ info.intro }}</p>{% endif %}
+        <p class="how">Zola, {{ info.name }}'s assistant, adds it to {{ info.name }}'s to-do list and makes sure it isn't forgotten before your deadline.</p>
+    </header>
+
+    <form class="card" id="ask-form" novalidate>
+        <fieldset class="step">
+            <legend>What do you need?</legend>
+            <label for="text" class="sr-only">What do you need?</label>
+            <textarea id="text" rows="5" maxlength="2000" required placeholder="e.g. Please review the landing page copy and send comments"></textarea>
+        </fieldset>
+
+        <fieldset class="step">
+            <legend>By when? <span class="optional">Optional</span></legend>
+            <div class="when-row">
+                <div><label for="due-date">Date</label><input id="due-date" type="date"></div>
+                <div><label for="due-time">Time</label><input id="due-time" type="time"></div>
+            </div>
+            <p class="tz" id="tz-note"></p>
+        </fieldset>
+
+        <fieldset class="step">
+            <legend>About you</legend>
+            <label for="name">Your name</label>
+            <input id="name" autocomplete="name" maxlength="80" required>
+            <label for="contact">Email or phone <span class="optional">Optional, so {{ info.name }} can get back to you</span></label>
+            <input id="contact" autocomplete="email" maxlength="200" inputmode="email">
+            <div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" tabindex="-1" autocomplete="off"></div>
+            <p class="error" id="error" role="alert" hidden></p>
+            <button type="submit" id="submit">Send to Zola</button>
+        </fieldset>
+    </form>
+
+    <section class="card done" id="done" hidden tabindex="-1">
+        <h2>Sent</h2>
+        <p id="done-text"></p>
+        <p class="todo" id="done-title"></p>
+        <button type="button" class="again" id="again">Send another request</button>
+    </section>
+
+    <footer>Zola is {{ info.name }}'s AI assistant</footer>
+</main>
+{% endif %}
+</body>
+</html>
