@@ -230,6 +230,7 @@
             <button class="tab" role="tab" data-tab="calls">Calls</button>
             <button class="tab" role="tab" data-tab="voice">Voice</button>
             <button class="tab" role="tab" data-tab="apps">Apps</button>
+            <button class="tab" role="tab" data-tab="memory">Memory</button>
         </div>
         <div class="modal-body">
             <!-- Alerts -->
@@ -351,6 +352,17 @@
                     </div>
                 </section>
             </div>
+            <!-- Memory -->
+            <div class="tab-panel" data-panel="memory" hidden>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-sparkle"/></svg>What Zola remembers</h3>
+                    <label class="toggle-row"><input type="checkbox" id="learn-memory">
+                        <span><strong>Learn from our chats</strong><small>Zola notes lasting things you mention (people, work, how you like things done) so you don't repeat yourself. It never keeps passwords, codes or account numbers.</small></span></label>
+                    <div class="memory-list" id="memory-list"><p class="set-hint">Loading…</p></div>
+                    <button class="btn-ghost danger-text" id="memory-clear" type="button">Forget everything</button>
+                </section>
+            </div>
+
             <!-- Apps -->
             <div class="tab-panel" data-panel="apps" hidden>
                 <section class="set-section">
