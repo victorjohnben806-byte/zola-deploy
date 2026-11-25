@@ -190,3 +190,28 @@ With `SIMLI_API_KEY` set, live voice shows a realistic face that speaks Zola's r
 3. In Settings > Voice, set Live voice look to Realistic face. Then open live voice. The face connects while you talk (a second or two), so it's ready when Zola answers.
 
 The face closes when you end live voice, when you close the tab, or after 2 quiet minutes, so you only pay while you're using it. If it can't start, live voice carries on with the voice only and tells you why. Settings > Voice has a switch to turn it off.
+
+## Expenses
+
+Say "start tracking my expenses". Zola makes a **Zola - Money** Google Sheet in your Drive, reads bank alert emails from the last 30 days (GTBank, Access, Zenith, UBA, First Bank, Kuda, Opay, Moniepoint, PalmPay and others) and keeps adding new ones every half hour (`MONEY_SCAN_MINUTES`). You can also tell it ("I spent 5k on fuel") or send a photo of a receipt. Ask things like "how much did I spend on food this month?" or "set a ₦60,000 budget for eating out" (it warns you at 80% and 100%). Banks that only send SMS alerts won't show up until you turn on email alerts in the bank's app.
+
+## Specialist agents
+
+For bigger jobs Zola hands the work to a specialist and reports back:
+- **career**: tailors your CV to a job (as a new Google Doc, never inventing experience), writes cover letters, scores your fit, keeps a "Zola - Job applications" sheet and preps interviews.
+- **leads**: finds prospective clients that match who you sell to, builds a "Zola - Leads" sheet using only published business contacts, and drafts personalised outreach as Gmail drafts.
+- Your own: ask "create an agent that ..." and Zola writes its instructions and picks the apps it may use. "List my agents" and "delete the ... agent" manage them.
+
+Agents use Zola's tools, so emails they prepare still wait for your Confirm. Each agent keeps short notes (like which file is your master CV) so you don't repeat yourself.
+
+## Memory
+
+Zola remembers lasting things about you across chats: people in your life, your work and projects, how you like things done, your plans. It learns them from what you say (a quick background step after each reply) and when you say "remember that...". Everything it knows is listed in **Settings > Memory**, where you can forget any item, forget everything, or turn learning off. It never keeps passwords, codes, card or account numbers.
+
+## Faster live voice
+
+In live voice, Zola's reply is streamed: it starts speaking as soon as the first sentence is written, and says a few words ("Let me check your calendar") before using a tool. With Claude, the unchanging part of Zola's instructions is cached, so each reply starts sooner and costs less.
+
+## Reading the web
+
+Zola can read web pages and online PDFs (job posts, articles, company sites) with `read_webpage`, not just search snippets. Pages that need a login or only work in a full browser are explained rather than guessed at. The **research** agent does in-depth questions from several sources and can write the answer up as a Google Doc with links.

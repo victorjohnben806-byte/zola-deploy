@@ -250,6 +250,18 @@ def _loop():
                     notify(email, "Notetaker joining" if ok else "Notetaker couldn't join", msg if ok else f"'{job['title']}': {msg}", "meeting")
             except Exception as e:
                 print(f"[Engine] Meeting joins failed for {email}: {e}")
+            try:
+                import zola_money
+
+                if zola_money.state(email).get("enabled"):
+                    from zola_agent import GoogleServices, NeedsReauth, get_credentials
+
+                    try:
+                        zola_money.run_due(email, GoogleServices(get_credentials(email)), notify)
+                    except NeedsReauth:
+                        pass
+            except Exception as e:
+                print(f"[Engine] Expense tracking failed for {email}: {e}")
             if tick % EMAIL_CHECK_EVERY == 1:
                 try:
                     check_inbox(email)

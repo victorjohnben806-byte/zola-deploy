@@ -42,6 +42,8 @@ if USE_CLAUDE:
     LLM_FALLBACK_MODELS = _list(os.getenv("CLAUDE_FALLBACK_MODELS", _groq_main if _groq_ok else ""))
     LLM_TRIAGE_MODEL = (os.getenv("LLM_TRIAGE_MODEL") or os.getenv("GROQ_TRIAGE_MODEL") or "openai/gpt-oss-20b") if _groq_ok else CLAUDE_MODEL
     LLM_VISION_MODEL = os.getenv("CLAUDE_VISION_MODEL", CLAUDE_MODEL)
+    if not (os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS")):
+        LLM_MAX_TOKENS = 4096  # room to write a whole document in one go
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS") or "2048")
 LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low")  # gpt-oss: low | medium | high
 # How much past conversation is sent with each request (characters, ~4 per token)
@@ -87,6 +89,7 @@ DEFAULT_SETTINGS = {
     "email_alerts": "smart", "alert_criteria": "", "voice": TTS_DEFAULT_VOICE, "voice_rate": 0,
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
     "listen_lang": "",  # speech recognition accent for voice input; "" = pick from the browser and timezone
+    "learn_memory": True,  # learn lasting facts from chats (Settings > Memory)
     "live_look": "holo",  # live voice shows: holo (holographic face), orb, or video (realistic Simli face)
     "face_id": "",  # Simli face; "" = SIMLI_FACE_ID or Simli's default
 }
@@ -188,3 +191,6 @@ SIMLI_API_KEY = os.getenv("SIMLI_API_KEY", "")
 SIMLI_FACE_ID = os.getenv("SIMLI_FACE_ID", "")
 SIMLI_MAX_MINUTES = int(os.getenv("SIMLI_MAX_MINUTES", "30"))  # longest single live-voice session with the face
 SIMLI_IDLE_SECONDS = int(os.getenv("SIMLI_IDLE_SECONDS", "120"))  # face closes after this long with nothing said
+
+# ---------------------------------------------------------------- expenses
+MONEY_SCAN_MINUTES = int(os.getenv("MONEY_SCAN_MINUTES", "30"))  # how often new bank alert emails are logged

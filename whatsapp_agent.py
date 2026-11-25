@@ -5,6 +5,8 @@ On Render:     gunicorn whatsapp_agent:app --workers 1 --threads 8 --timeout 180
 (Keep ONE worker: the background reminder engine runs inside the web process.)
 """
 import json
+import queue
+import threading
 import os
 import re
 import time
@@ -185,6 +187,20 @@ def logout():
 # ======================================================================
 # Helpers
 # ======================================================================
+def _reauth_message(email: str, err: Exception) -> str:
+    """Why Google signed Zola out, in plain words (the raw reason goes to the logs)."""
+    reason = str(err)
+    print(f"[Auth] Google sign-in for {email} needs renewing: {reason[:300]}")
+    low = reason.lower()
+    if "invalid_client" in low or "unauthorized_client" in low:
+        return ("Google rejected Zola's app keys. Check GOOGLE_CLIENT_SECRETS_JSON on Render "
+                "(they change if you made a new client secret), then sign in again.")
+    if "invalid_grant" in low or "expired or revoked" in low:
+        return ("Google signed Zola out. While Zola's Google Cloud app is in Testing mode, Google ends sign-ins "
+                "every 7 days. Sign in again; publishing the app stops this.")
+    return "Your Google access expired. Please sign in again."
+
+
 def api(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -195,24 +211,26 @@ def api(fn):
             return jsonify(status="error", message="Bad request."), 400
         try:
             return fn(email, *args, **kwargs)
-        except zagent.NeedsReauth:
-            return jsonify(status="error", code="reauth", message="Your Google access expired. Please sign in again."), 401
+        except zagent.NeedsReauth as e:
+            return jsonify(status="error", code="reauth", message=_reauth_message(email, e)), 401
         except Exception as e:
             print(f"[API] {request.path} failed for {email}: {e!r}")
-            text = str(e).lower()
-            if "rate limit" in text or "429" in text:
-                msg = "Zola's AI provider is busy right now (rate limit). Please try again in a minute."
-            elif "credit balance" in text:
-                msg = "Zola's Claude account is out of credit. Top it up at console.anthropic.com > Billing."
-            elif "authentication" in text or "invalid x-api-key" in text or "401" in text:
-                msg = "Zola's AI key was rejected. Check ANTHROPIC_API_KEY (or GROQ_API_KEY) in the server settings."
-            elif "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
-                msg = "The AI model Zola is set to use isn't available. Check CLAUDE_MODEL / LLM_MODEL in the server settings."
-            else:
-                msg = "Something went wrong on Zola's side. Please try again."
-            return jsonify(status="error", message=msg), 500
+            return jsonify(status="error", message=_friendly_error(e)), 500
 
     return wrapper
+
+
+def _friendly_error(e: Exception) -> str:
+    text = str(e).lower()
+    if "rate limit" in text or "429" in text:
+        return "Zola's AI provider is busy right now (rate limit). Please try again in a minute."
+    if "credit balance" in text:
+        return "Zola's Claude account is out of credit. Top it up at console.anthropic.com > Billing."
+    if "authentication" in text or "invalid x-api-key" in text or "401" in text:
+        return "Zola's AI key was rejected. Check ANTHROPIC_API_KEY (or GROQ_API_KEY) in the server settings."
+    if "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
+        return "The AI model Zola is set to use isn't available. Check CLAUDE_MODEL / LLM_MODEL in the server settings."
+    return "Something went wrong on Zola's side. Please try again."
 
 
 def _chats(email):
@@ -371,6 +389,8 @@ def api_me():
         settings=user_settings(email, user),
         voice_input="deepgram" if zola_stt.configured() else "browser",
         live_face=zola_face.allowed(email),
+        ai_model=cfg.LLM_MODEL,
+        money_tracking=bool(_money_on(email)),
     )
 
 
@@ -460,6 +480,8 @@ def api_settings(email):
         for key in ("quiet_start", "quiet_end"):
             if isinstance(data.get(key), str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d|", data[key]):
                 changes[key] = data[key]
+        if isinstance(data.get("learn_memory"), bool):
+            changes["learn_memory"] = data["learn_memory"]
         if data.get("live_look") in ("holo", "orb", "video"):
             changes["live_look"] = data["live_look"]
         if isinstance(data.get("face_id"), str):
@@ -673,6 +695,38 @@ def demo_voice(n):
 _stt_hits: dict[str, list[float]] = {}
 
 
+def _money_on(email: str) -> bool:
+    try:
+        import zola_money
+
+        return bool(zola_money.state(email).get("enabled"))
+    except Exception:
+        return False
+
+
+@app.route("/api/memory", methods=["GET", "DELETE"])
+@api
+def api_memory(email):
+    import zola_memory
+
+    if request.method == "DELETE":
+        zola_memory.forget_all(email)
+        return jsonify(status="success")
+    facts = sorted(zola_memory.facts(email), key=lambda f: f.get("at", 0), reverse=True)
+    return jsonify(status="success", facts=facts, labels=zola_memory.LABELS)
+
+
+@app.route("/api/memory/<fact_id>", methods=["DELETE"])
+@api
+def api_memory_fact(email, fact_id):
+    import zola_memory
+
+    if not re.fullmatch(r"f[0-9a-f]{10}", fact_id):
+        return jsonify(status="error", message="Unknown memory."), 404
+    gone = zola_memory.forget(email, fact_id)
+    return jsonify(status="success", removed=len(gone))
+
+
 _face_hits: dict = {}
 
 
@@ -776,8 +830,46 @@ def api_chat(email):
     chat = _touch_chat(email, chat_id, text or f"📎 {attachment.get('name', 'File')}")
 
     channel = "live" if data.get("live") is True else "app"
+    if data.get("stream") is True:
+        return _stream_chat(email, chat_id, chat, text, attachment, channel)
     result = zagent.run_chat(email, chat_id, text, attachment, channel=channel)
     return jsonify(status="success", chat_id=chat_id, chat=chat, response=result["response"], actions=result["actions"])
+
+
+def _stream_chat(email, chat_id, chat, text, attachment, channel):
+    """Server-sent events: 'text' pieces as Zola writes (so live voice can start speaking at the first
+    sentence), then 'done' with the same fields as a normal reply, or 'error'."""
+    events: queue.Queue = queue.Queue()
+
+    def on_text(piece):
+        events.put(("reset", {}) if piece is None else ("text", {"t": piece}))
+
+    def work():
+        try:
+            result = zagent.run_chat(email, chat_id, text, attachment, channel=channel, on_text=on_text)
+            events.put(("done", {"status": "success", "chat_id": chat_id, "chat": chat,
+                                 "response": result["response"], "actions": result["actions"]}))
+        except zagent.NeedsReauth as e:
+            events.put(("error", {"code": "reauth", "message": _reauth_message(email, e)}))
+        except Exception as e:
+            print(f"[API] streamed chat failed for {email}: {e!r}")
+            events.put(("error", {"message": _friendly_error(e)}))
+
+    threading.Thread(target=work, daemon=True, name="zola-chat").start()
+
+    def gen():
+        yield ": start\n\n"  # gets the response going through proxies straight away
+        while True:
+            try:
+                kind, payload = events.get(timeout=15)
+            except queue.Empty:
+                yield ": still working\n\n"  # keeps the connection open during long tool runs
+                continue
+            yield f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if kind in ("done", "error"):
+                return
+
+    return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.route("/api/chats")

@@ -1,0 +1,194 @@
+"""Finding, reading and downloading Google Drive files.
+
+Accepts what people actually give Zola: a link, an ID or words from the file name. Works with
+shared drives and shortcuts, and reads Google Docs/Sheets/Slides, PDF, Word, Excel, PowerPoint,
+text files and images (read with the vision model).
+"""
+import io
+import re
+import zipfile
+from xml.etree import ElementTree as ET
+
+ALL = {"supportsAllDrives": True}
+_URL_ID = re.compile(r"/d/(?!e/)([A-Za-z0-9_-]{20,})|[?&]id=([A-Za-z0-9_-]{20,})")
+_ID = re.compile(r"^[A-Za-z0-9_-]{20,}$")
+EXPORT_TEXT = {
+    "application/vnd.google-apps.document": "text/plain",
+    "application/vnd.google-apps.spreadsheet": "text/csv",
+    "application/vnd.google-apps.presentation": "text/plain",
+}
+EXPORT_FILE = {  # what a Google file becomes when attached to an email
+    "application/vnd.google-apps.document": ("application/pdf", ".pdf"),
+    "application/vnd.google-apps.spreadsheet": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
+    "application/vnd.google-apps.presentation": ("application/pdf", ".pdf"),
+    "application/vnd.google-apps.drawing": ("application/pdf", ".pdf"),
+}
+FIELDS = "id, name, mimeType, size, webViewLink, shortcutDetails"
+
+
+class DriveError(Exception):
+    """A problem worth telling the user in plain words."""
+
+
+def find(services, ref: str) -> dict:
+    """The file's metadata, from a link, an ID or words from its name."""
+    ref = (ref or "").strip().strip("'\"")
+    if not ref:
+        raise DriveError("Say which file (its name or link).")
+    m = _URL_ID.search(ref)
+    fid = (m.group(1) or m.group(2)) if m else (ref if _ID.match(ref) else "")
+    meta = None
+    if fid:
+        try:
+            meta = services.drive.files().get(fileId=fid, fields=FIELDS, **ALL).execute()
+        except Exception as e:
+            if "404" not in str(e) and "notFound" not in str(e):
+                raise
+            if ref == fid:
+                raise DriveError("Drive can't find that file. If someone shared it with you, open the link once in Drive, then try again.")
+    if meta is None:
+        safe = ref.replace("\\", "\\\\").replace("'", "\\'")
+        res = services.drive.files().list(
+            q=f"name contains '{safe}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
+            orderBy="modifiedTime desc", pageSize=5, fields=f"files({FIELDS})",
+            includeItemsFromAllDrives=True, corpora="allDrives", **ALL,
+        ).execute()
+        files = res.get("files", [])
+        if not files:
+            raise DriveError(f"No file called '{ref}' in Drive. Try other words from its name, or paste its link.")
+        meta = files[0]
+    if meta.get("mimeType") == "application/vnd.google-apps.shortcut":
+        target = (meta.get("shortcutDetails") or {}).get("targetId")
+        if not target:
+            raise DriveError("That's a shortcut to a file Zola can't open.")
+        meta = services.drive.files().get(fileId=target, fields=FIELDS, **ALL).execute()
+    return meta
+
+
+def _download(services, fid: str) -> bytes:
+    from googleapiclient.http import MediaIoBaseDownload
+
+    buf = io.BytesIO()
+    dl = MediaIoBaseDownload(buf, services.drive.files().get_media(fileId=fid, **ALL))
+    done = False
+    while not done:
+        _, done = dl.next_chunk()
+    return buf.getvalue()
+
+
+def _export(services, fid: str, mime: str) -> bytes:
+    try:
+        return services.drive.files().export(fileId=fid, mimeType=mime).execute()
+    except Exception as e:
+        if "exportSizeLimitExceeded" in str(e) or "too large to be exported" in str(e):
+            raise DriveError("Google won't export a file that big (over 10 MB). Open it in Drive, or split it.")
+        raise
+
+
+def _xml_text(data: bytes, tag_suffix: str) -> list[str]:
+    root = ET.fromstring(data)
+    return [el.text or "" for el in root.iter() if el.tag.endswith(tag_suffix)]
+
+
+def xlsx_text(data: bytes, max_rows: int = 300) -> str:
+    """Every sheet of an Excel file as rows of cells (no extra libraries)."""
+    z = zipfile.ZipFile(io.BytesIO(data))
+    shared = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+        for si in root:
+            shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+    names = []
+    if "xl/workbook.xml" in z.namelist():
+        names = [s.get("name") for s in ET.fromstring(z.read("xl/workbook.xml")).iter() if s.tag.endswith("}sheet")]
+    sheets = sorted(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+    sheets.sort(key=lambda n: int(re.search(r"(\d+)", n.rsplit("/", 1)[1]).group(1)))
+    out = []
+    for i, path in enumerate(sheets):
+        rows = []
+        for row in ET.fromstring(z.read(path)).iter():
+            if not row.tag.endswith("}row"):
+                continue
+            cells = []
+            for c in row:
+                if not c.tag.endswith("}c"):
+                    continue
+                v = next((x.text for x in c if x.tag.endswith("}v")), None)
+                if c.get("t") == "s" and v is not None:
+                    v = shared[int(v)] if int(v) < len(shared) else v
+                elif c.get("t") == "inlineStr":
+                    v = "".join(t.text or "" for t in c.iter() if t.tag.endswith("}t"))
+                cells.append(v or "")
+            if any(cells):
+                rows.append(" | ".join(cells))
+            if len(rows) >= max_rows:
+                rows.append("...more rows not shown")
+                break
+        title = names[i] if i < len(names) else f"Sheet {i + 1}"
+        out.append(f"## {title}\n" + ("\n".join(rows) or "(empty)"))
+    return "\n\n".join(out)
+
+
+def pptx_text(data: bytes) -> str:
+    z = zipfile.ZipFile(io.BytesIO(data))
+    slides = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    slides.sort(key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+    out = []
+    for i, path in enumerate(slides, 1):
+        words = [t for t in _xml_text(z.read(path), "}t") if t.strip()]
+        out.append(f"Slide {i}: " + " ".join(words))
+    return "\n".join(out)
+
+
+def read(services, ref: str, describe_image=None, pdf_text=None, docx_text=None) -> tuple[dict, str]:
+    """(metadata, text) for a Drive file."""
+    meta = find(services, ref)
+    fid, mime, name = meta["id"], meta.get("mimeType", ""), meta.get("name", "file")
+    if mime in EXPORT_TEXT:
+        text = _export(services, fid, EXPORT_TEXT[mime]).decode("utf-8", "replace")
+        if mime.endswith("spreadsheet"):
+            text = "(First tab only. Use read_sheet to see other tabs.)\n" + text
+        return meta, text
+    if mime == "application/vnd.google-apps.folder":
+        raise DriveError(f"'{name}' is a folder. Search inside it, or name a file.")
+    if mime.startswith("application/vnd.google-apps"):
+        raise DriveError(f"Zola can't read this kind of Google file ({mime.rsplit('.', 1)[-1]}).")
+    size = int(meta.get("size") or 0)
+    if size > 25 * 1024 * 1024:
+        raise DriveError(f"'{name}' is {size // (1024 * 1024)} MB, too big to read here.")
+    data = _download(services, fid)
+    lower = name.lower()
+    if mime == "application/pdf" or lower.endswith(".pdf"):
+        text = pdf_text(data) if pdf_text else ""
+        return meta, text or "(This PDF has no selectable text - it's probably a scan or photo. Send a screenshot of the page and Zola can read it.)"
+    if lower.endswith(".docx") or mime.endswith("wordprocessingml.document"):
+        return meta, docx_text(data)
+    if lower.endswith((".xlsx", ".xlsm")) or mime.endswith("spreadsheetml.sheet"):
+        return meta, xlsx_text(data)
+    if lower.endswith(".pptx") or mime.endswith("presentationml.presentation"):
+        return meta, pptx_text(data)
+    if mime.startswith("image/"):
+        if len(data) > 4 * 1024 * 1024:
+            raise DriveError(f"'{name}' is a large image (over 4 MB); Zola can only look at smaller ones.")
+        import base64
+
+        return meta, "Image:\n" + (describe_image(base64.b64encode(data).decode(), mime, "Read any text exactly.") if describe_image else "")
+    if mime.startswith("text/") or mime in ("application/json", "application/xml") or lower.endswith((".csv", ".md", ".txt", ".json")):
+        return meta, data.decode("utf-8", "replace")
+    if lower.endswith(".doc") or lower.endswith(".xls") or lower.endswith(".ppt"):
+        raise DriveError(f"'{name}' is an old Office format. Open it in Drive and choose File > Save as Google Docs/Sheets/Slides, then ask again.")
+    raise DriveError(f"Zola can't read '{name}' ({mime}). It can still attach it to an email or share it.")
+
+
+def file_for_email(services, ref: str) -> tuple[str, str, bytes]:
+    """(filename, mime, bytes) ready to attach. Google files become PDF (or Excel for Sheets)."""
+    meta = find(services, ref)
+    fid, mime, name = meta["id"], meta.get("mimeType", ""), meta.get("name", "file")
+    if mime in EXPORT_FILE:
+        out_mime, ext = EXPORT_FILE[mime]
+        return (name if name.lower().endswith(ext) else name + ext), out_mime, _export(services, fid, out_mime)
+    if mime.startswith("application/vnd.google-apps"):
+        raise DriveError(f"'{name}' can't be attached ({mime.rsplit('.', 1)[-1]}). Share its link instead.")
+    if int(meta.get("size") or 0) > 20 * 1024 * 1024:
+        raise DriveError(f"'{name}' is over 20 MB, too big for an email attachment. Share its link instead.")
+    return name, mime or "application/octet-stream", _download(services, fid)
