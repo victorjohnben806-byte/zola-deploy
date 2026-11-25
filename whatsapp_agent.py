@@ -215,14 +215,27 @@ def api(fn):
             return jsonify(status="error", code="reauth", message=_reauth_message(email, e)), 401
         except Exception as e:
             print(f"[API] {request.path} failed for {email}: {e!r}")
-            return jsonify(status="error", message=_friendly_error(e)), 500
+            import traceback
+
+            traceback.print_exc()
+            return jsonify(status="error", message=_friendly_error(e, email)), 500
 
     return wrapper
 
 
-def _friendly_error(e: Exception) -> str:
-    text = str(e).lower()
-    if "rate limit" in text or "429" in text:
+_SECRETISH = re.compile(r"(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9]{8,}|Bearer\s+\S+|[A-Za-z0-9_\-]{40,}|[\w.+-]+@[\w-]+\.[\w.]+)")
+
+
+def _error_detail(e: Exception) -> str:
+    """Short, key-free reason for the owner, so problems can be fixed without digging through logs."""
+    msg = re.sub(r"\s+", " ", str(e)).strip()
+    msg = _SECRETISH.sub("…", msg)
+    return f"{type(e).__name__}: {msg[:220]}" if msg else type(e).__name__
+
+
+def _friendly_error(e: Exception, email: str | None = None) -> str:
+    text = f"{type(e).__name__} {e}".lower()
+    if "rate limit" in text or "rate_limit" in text or "ratelimit" in text or "429" in text:
         return "Zola's AI provider is busy right now (rate limit). Please try again in a minute."
     if "credit balance" in text:
         return "Zola's Claude account is out of credit. Top it up at console.anthropic.com > Billing."
@@ -230,7 +243,16 @@ def _friendly_error(e: Exception) -> str:
         return "Zola's AI key was rejected. Check ANTHROPIC_API_KEY (or GROQ_API_KEY) in the server settings."
     if "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
         return "The AI model Zola is set to use isn't available. Check CLAUDE_MODEL / LLM_MODEL in the server settings."
-    return "Something went wrong on Zola's side. Please try again."
+    if "overloaded" in text or "529" in text:
+        return "Claude is overloaded right now. Please try again in a minute."
+    if "prompt is too long" in text or "too many tokens" in text or "context length" in text or "request too large" in text:
+        return "This chat has got too long for Zola to read in one go. Start a new chat and ask again."
+    if "timeout" in text or "timed out" in text:
+        return "Zola took too long to answer that. Please try again, or ask for a smaller piece at a time."
+    base = "Something went wrong on Zola's side. Please try again."
+    if email and email.lower() in {x.lower() for x in cfg.OWNER_EMAILS}:
+        base += f" (Details for you: {_error_detail(e)})"
+    return base
 
 
 def _chats(email):
@@ -859,7 +881,10 @@ def _stream_chat(email, chat_id, chat, text, attachment, channel):
             events.put(("error", {"code": "reauth", "message": _reauth_message(email, e)}))
         except Exception as e:
             print(f"[API] streamed chat failed for {email}: {e!r}")
-            events.put(("error", {"message": _friendly_error(e)}))
+            import traceback
+
+            traceback.print_exc()
+            events.put(("error", {"message": _friendly_error(e, email)}))
 
     threading.Thread(target=work, daemon=True, name="zola-chat").start()
 

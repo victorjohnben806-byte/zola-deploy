@@ -399,6 +399,7 @@ class RequestContext:
         self.new_actions: list[dict] = []
         self.groups: set | None = None  # app tool groups for this message; None = all
         self.specialist: str | None = None  # set when a specialist agent is doing the work
+        self.drop_thinking = False  # set to retry without Claude's saved thinking
 
 
 # ----------------------------------------------------------------------------------------
@@ -1637,7 +1638,10 @@ def _trim_history(messages: list) -> list:
         return messages
     size = lambda ms: sum(len(message_text(m.content)) + 200 for m in ms)  # noqa: E731
     start = human_idx[-1]
-    total = size(messages[start:])
+    # Decide only from what came before this turn, so the cut stays in the same place for every
+    # step of the turn. Claude ties its thinking to the exact earlier messages; if the cut moved
+    # mid-turn (as tool results came in), Claude rejected the request ("bound to a different conversation").
+    total = size(messages[start:start + 1])
     for i in reversed(human_idx[:-1]):
         chunk = size(messages[i:start])
         if total + chunk > cfg.HISTORY_CHAR_BUDGET:
@@ -1650,14 +1654,15 @@ def _trim_history(messages: list) -> list:
 _THINKING = ("thinking", "redacted_thinking", "reasoning")
 
 
-def _for_model(messages: list, claude: bool) -> list:
+def _for_model(messages: list, claude: bool, drop_all_thinking: bool = False) -> list:
     """Make saved history safe for the model about to read it.
     Claude: keep its thinking only for the turn in progress (old thinking was made with an older
-    system prompt and tool list, which Claude rejects). Other models: plain text, no Claude blocks."""
+    system prompt and tool list, which Claude rejects). Other models: plain text, no Claude blocks.
+    drop_all_thinking: also drop the current turn's thinking (used to retry after Claude rejected it)."""
     last_human = max((i for i, m in enumerate(messages) if getattr(m, "type", "") == "human"), default=-1)
     out = []
     for i, m in enumerate(messages):
-        if isinstance(m, AIMessage) and isinstance(m.content, list) and (not claude or i < last_human):
+        if isinstance(m, AIMessage) and isinstance(m.content, list) and (not claude or drop_all_thinking or i < last_human):
             if claude:
                 kept = [b for b in m.content if not (isinstance(b, dict) and b.get("type") in _THINKING)]
             else:
@@ -1674,12 +1679,19 @@ def _pre_model_hook(state):
     return {"llm_input_messages": _trim_history(state["messages"])}
 
 
-def _hook_for(model: str):
+def _hook_for(model: str, ctx: "RequestContext | None" = None):
     claude = zola_llm.is_claude(model)
 
     def hook(state):
-        return {"llm_input_messages": _for_model(_trim_history(state["messages"]), claude)}
+        drop = bool(ctx and getattr(ctx, "drop_thinking", False))
+        return {"llm_input_messages": _for_model(_trim_history(state["messages"]), claude, drop)}
     return hook
+
+
+def _bad_thinking(e: Exception) -> bool:
+    """Claude refused a saved thinking block (signature / bound to a different conversation)."""
+    t = str(e).lower()
+    return "thinking" in t and ("signature" in t or "different conversation" in t or "block_binding" in t)
 
 
 def build_agent(email: str, ctx: RequestContext, model: str | None = None):
@@ -1690,7 +1702,7 @@ def build_agent(email: str, ctx: RequestContext, model: str | None = None):
     kwargs = dict(tools=make_tools(email, ctx, services, user), checkpointer=checkpointer,
                   prompt=prompt_for(model, system_prompt(email, user, ctx.channel)))
     try:
-        return create_react_agent(llm, pre_model_hook=_hook_for(model), **kwargs)
+        return create_react_agent(llm, pre_model_hook=_hook_for(model, ctx), **kwargs)
     except TypeError:  # older langgraph without pre_model_hook
         return create_react_agent(llm, **kwargs)
 
@@ -1772,8 +1784,21 @@ def run_chat(email: str, chat_id: str, text: str, attachment: dict | None, chann
             if type(e).__name__ == "GraphRecursionError":
                 reply = "That took more steps than I'm allowed in one go. Could you break it into smaller requests?"
                 break
+            if _bad_thinking(e) and not ctx.drop_thinking:
+                # Retry the same model once without the saved thinking, carrying on from where it stopped.
+                print(f"[Agent] Claude rejected saved thinking; retrying without it ({e})")
+                ctx.drop_thinking = True
+                if on_text:
+                    on_text(None)
+                try:
+                    resume = None if _last_is_our_message(agent, config, content) else payload
+                    result = _stream_run(agent, resume, config, on_text) if on_text else agent.invoke(resume, config=config)
+                    reply = clean_ai_text(message_text(result["messages"][-1].content))
+                    break
+                except Exception as e2:
+                    e = e2
             if not (zola_llm.is_rate_limit(e) or zola_llm.is_model_unavailable(e)) or n == len(models) - 1:
-                raise
+                raise e
             last_err = e
             if on_text:
                 on_text(None)  # tells the listener to drop words the failed model didn't finish
