@@ -334,6 +334,7 @@
         if (!text && !attachment) return;
 
         stopListening();
+        markTiming("sent");
         addUserMessage(text, attachment ? [attachment.name] : []);
         input.value = "";
         autosize();
@@ -373,7 +374,12 @@
         } finally {
             state.abort = null;
             setBusy(false);
-            if (state.live && !speech) startListening(); // nothing left to say: listen again
+            if (state.live && !speech && !keepListening) startListening(); // nothing left to say: listen again
+            else if (state.live && keepListening && $("message-input").value.trim()) {
+                // they talked over Zola while her reply was still arriving: send once they pause
+                clearTimeout(silenceTimer);
+                silenceTimer = setTimeout(() => { if ($("message-input").value.trim()) send(); }, turnPause());
+            }
         }
     }
 
@@ -410,7 +416,7 @@
                     }
                     if (!payload) continue;
                     const d = JSON.parse(payload);
-                    if (ev === "text") speaker.push(d.t);
+                    if (ev === "text") { markTiming("text"); speaker.push(d.t); }
                     else if (ev === "reset") speaker.reset();
                     else if (ev === "done") result = d;
                     else if (ev === "error") {
@@ -492,7 +498,31 @@
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognition = null, listening = false, keepListening = false, baseText = "", silenceTimer = null;
 
+    // How long a pause ends your turn in live voice (Settings > Voice).
+    function turnPause() {
+        return { fast: 450, balanced: 700, patient: 1200 }[state.me?.settings?.turn_pause] || 700;
+    }
+
+    // ---- response timing: from the end of your words to Zola's first sound
+    const timing = { heard: 0, sent: 0, text: 0, audio: 0 };
+    function markTiming(step) {
+        if (!state.live) return;
+        const now = performance.now();
+        if (step === "sent") { timing.sent = now; timing.text = 0; timing.audio = 0; if (!timing.heard || now - timing.heard > 5000) timing.heard = now; return; }
+        if (timing[step] || !timing.sent) return;
+        timing[step] = now;
+        if (step === "audio") {
+            const s = (ms) => (ms / 1000).toFixed(1) + "s";
+            const total = now - timing.heard;
+            const parts = `pause ${s(timing.sent - timing.heard)} · thinking ${s((timing.text || now) - timing.sent)} · voice ${s(now - (timing.text || now))}`;
+            const el = $("hud-timing");
+            if (el) { el.hidden = false; $("hud-timing-val").textContent = s(total); el.title = parts; }
+            console.info(`[Zola timing] ${s(total)} from your last word to Zola's voice (${parts})`);
+        }
+    }
+
     function showHeard(text, settledSoon) {
+        if (settledSoon > 1000) timing.heard = performance.now(); // words still coming in (not the final settle)
         // shared by both engines: fill the box, update the HUD, and in live mode send after a pause
         $("message-input").value = (baseText ? baseText + " " : "") + text.trim();
         autosize();
@@ -529,7 +559,7 @@
             recognition.onresult = (e) => {
                 let transcript = "";
                 for (let i = 0; i < e.results.length; i++) transcript += e.results[i][0].transcript;
-                showHeard(transcript, e.results[e.results.length - 1].isFinal ? 750 : 1500);
+                showHeard(transcript, e.results[e.results.length - 1].isFinal ? turnPause() : Math.max(1500, turnPause() + 600));
             };
             recognition.onerror = (e) => {
                 if (e.error === "not-allowed") { keepListening = false; toast("Microphone blocked", "Allow microphone access in your browser to talk to Zola.", "error"); }
@@ -552,7 +582,45 @@
         return nav;
     }
 
+    // ---- talking over Zola (cloud speech only): keep hearing while she speaks, ignore her own voice
+    function listenForInterrupt() {
+        keepListening = false;
+        clearTimeout(silenceTimer);
+        if (recognition && listening) { try { recognition.stop(); } catch { /* ignore */ } }
+        const can = state.live && state.me?.settings?.voice_interrupt !== false && dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN;
+        if (!can) { stopListening(); return; }
+        dg.guard = true;
+        dg.finals = [];
+        dg.interim = "";
+        dg.sending = true;
+        listening = false;
+        $("mic-btn").classList.remove("recording");
+    }
+
+    const speechWords = (t) => (t || "").toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).filter(Boolean);
+    function isEcho(text) {
+        // speech recognition picking up Zola's own voice from the speakers: the words match what she's saying
+        const said = new Set(speechWords(speech?.spoken));
+        const words = speechWords(text);
+        if (!said.size || !words.length) return false;
+        return words.filter((w) => said.has(w)).length / words.length >= 0.6;
+    }
+
+    function guardHeard(text, final) {
+        const words = speechWords(text);
+        if (words.length < (final ? 2 : 3)) return;
+        if (isEcho(text)) { dg.finals = []; dg.interim = ""; return; }
+        console.info("[Voice] you talked over Zola: stopping to listen");
+        dg.guard = false;
+        stopSpeaking();
+        keepListening = true;
+        baseText = "";
+        micOn();
+        showHeard(text, final ? turnPause() : Math.max(1600, turnPause() + 600));
+    }
+
     function stopListening() {
+        dg.guard = false;
         keepListening = false;
         clearTimeout(silenceTimer);
         if (dg.active) {
@@ -573,21 +641,31 @@
     const dg = {
         active: false, sending: false, ws: null, ctx: null, stream: null, src: null, proc: null,
         keepAlive: null, finals: [], interim: "", disabled: false, failures: 0,
+        provider: "", avoid: [], first: false, context: "",
     };
+    const SCRIBE_ERRORS = new Set(["error", "auth_error", "quota_exceeded", "unaccepted_terms", "rate_limited", "resource_exhausted",
+        "session_time_limit_exceeded", "input_error", "invalid_request", "chunk_size_exceeded", "transcriber_error", "queue_overflow"]);
 
     function deepgramWanted() {
-        return state.me?.voice_input === "deepgram" && !dg.disabled
+        return ["cloud", "deepgram"].includes(state.me?.voice_input) && !dg.disabled
             && "WebSocket" in window && navigator.mediaDevices?.getUserMedia;
     }
 
     function dgFallback(why) {
-        console.warn("[Voice] Deepgram unavailable:", why);
+        console.warn(`[Voice] ${dg.provider || "cloud speech"} unavailable:`, why);
+        if (dg.provider === "elevenlabs" && !dg.avoid.includes("elevenlabs")) {
+            dg.avoid.push("elevenlabs"); // try Deepgram (if set up) before giving up on cloud speech
+            dgClose();
+            if (keepListening) dgListen();
+            return;
+        }
         dgClose();
         if (++dg.failures >= 2) dg.disabled = true; // stop retrying for this session
         if (keepListening) startBrowserListening();
     }
 
     async function dgListen() {
+        dg.guard = false;
         dg.finals = [];
         dg.interim = "";
         if (dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN) { dg.sending = true; micOn(); return; }
@@ -598,36 +676,52 @@
         if (dg.ctx.state === "suspended") dg.ctx.resume().catch(() => {});
         try {
             const [grant, stream] = await Promise.all([
-                api("/api/stt/token", { method: "POST", body: {} }),
+                api("/api/stt/token", { method: "POST", body: { avoid: dg.avoid } }),
                 navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
             ]);
             if (!keepListening) { stream.getTracks().forEach((t) => t.stop()); dg.active = false; return; }
             dg.stream = stream;
-            const q = new URLSearchParams({
-                model: grant.model || "nova-3", language: grant.language || "en", encoding: "linear16",
-                sample_rate: "16000", channels: "1", interim_results: "true", smart_format: "true",
-                endpointing: "300", utterance_end_ms: "1000", vad_events: "true",
-            });
-            (grant.keyterms || []).forEach((k) => q.append("keyterm", k));
-            const ws = new WebSocket(`${grant.url}?${q}`, ["bearer", grant.token]);
+            dg.provider = grant.provider || "deepgram";
+            let ws;
+            if (dg.provider === "elevenlabs") {
+                const q = new URLSearchParams({
+                    model_id: grant.model || "scribe_v2_realtime", token: grant.token, audio_format: "pcm_16000",
+                    language_code: grant.language || "en", commit_strategy: "vad", vad_silence_threshold_secs: String(turnPause() / 1000),
+                });
+                (grant.keyterms || []).forEach((k) => q.append("keyterms", k));
+                ws = new WebSocket(`${grant.url}?${q}`);
+                dg.first = true;
+                // what Zola last said helps Scribe understand short answers like "yes, send it"
+                dg.context = [...document.querySelectorAll(".msg.zola .bubble:not(.typing)")].pop()?.textContent?.slice(-300) || "";
+            } else {
+                const q = new URLSearchParams({
+                    model: grant.model || "nova-3", language: grant.language || "en", encoding: "linear16",
+                    sample_rate: "16000", channels: "1", interim_results: "true", smart_format: "true",
+                    endpointing: "300", utterance_end_ms: "1000", vad_events: "true",
+                });
+                (grant.keyterms || []).forEach((k) => q.append("keyterm", k));
+                ws = new WebSocket(`${grant.url}?${q}`, ["bearer", grant.token]);
+            }
             ws.binaryType = "arraybuffer";
             dg.ws = ws;
             ws.onopen = () => {
                 dg.failures = 0;
                 dg.sending = keepListening;
                 if (keepListening) micOn();
-                dg.keepAlive = setInterval(() => {
-                    if (ws.readyState === WebSocket.OPEN && !dg.sending) ws.send(JSON.stringify({ type: "KeepAlive" }));
-                }, 4000);
+                if (dg.provider === "deepgram") {
+                    dg.keepAlive = setInterval(() => {
+                        if (ws.readyState === WebSocket.OPEN && !dg.sending) ws.send(JSON.stringify({ type: "KeepAlive" }));
+                    }, 4000);
+                }
                 dgWireAudio();
             };
             ws.onmessage = (ev) => dgMessage(ev.data);
             ws.onerror = () => { if (dg.ws === ws) dgFallback("connection error"); };
-            ws.onclose = () => {
+            ws.onclose = (ev) => {
                 if (dg.ws !== ws) return;
                 const wasListening = keepListening && dg.sending;
                 dgClose();
-                if (wasListening) dgFallback("connection closed");
+                if (wasListening) dgFallback(`connection closed (${ev.code}${ev.reason ? " " + ev.reason : ""})`);
             };
         } catch (e) {
             if (e && e.name === "NotAllowedError") {
@@ -657,7 +751,17 @@
                 const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
                 out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
             }
-            dg.ws.send(out.buffer);
+            if (dg.provider === "elevenlabs") {
+                const bytes = new Uint8Array(out.buffer);
+                let bin = "";
+                for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                const msg = { message_type: "input_audio_chunk", audio_base_64: btoa(bin), commit: false, sample_rate: 16000 };
+                if (dg.first && dg.context) msg.previous_text = dg.context; // only allowed on the first chunk
+                dg.first = false;
+                dg.ws.send(JSON.stringify(msg));
+            } else {
+                dg.ws.send(out.buffer);
+            }
         };
         const mute = ctx.createGain();
         mute.gain.value = 0; // keeps the processor running without playing the mic back
@@ -669,20 +773,42 @@
     function dgMessage(raw) {
         let m;
         try { m = JSON.parse(raw); } catch { return; }
+        if (dg.provider === "elevenlabs") {
+            const kind = m.message_type;
+            if (SCRIBE_ERRORS.has(kind)) {
+                if (kind === "insufficient_audio_activity") return;
+                if (kind === "session_time_limit_exceeded") { dgClose(); if (keepListening) dgListen(); return; } // just start a new session
+                return dgFallback(`${kind}: ${m.error || ""}`);
+            }
+            if (!dg.sending) return;
+            if (kind === "partial_transcript") {
+                dg.interim = (m.text || "").trim();
+            } else if (kind === "committed_transcript") {
+                const text = (m.text || "").trim();
+                if (text) dg.finals.push(text);
+                dg.interim = "";
+            } else return;
+            const heard = [...dg.finals, dg.interim].filter(Boolean).join(" ");
+            if (dg.guard) return guardHeard(heard, kind === "committed_transcript");
+            if (heard) showHeard(heard, kind === "committed_transcript" ? 120 : Math.max(1600, turnPause() + 600));
+            return;
+        }
         if (!dg.sending) return;
         if (m.type === "Results") {
             const text = (m.channel?.alternatives?.[0]?.transcript || "").trim();
             if (m.is_final) { if (text) dg.finals.push(text); dg.interim = ""; }
             else dg.interim = text;
             const heard = [...dg.finals, dg.interim].filter(Boolean).join(" ");
-            if (heard) showHeard(heard, m.speech_final ? 350 : 1600);
-        } else if (m.type === "UtteranceEnd" && dg.finals.length && state.live) {
+            if (dg.guard) return guardHeard(heard, Boolean(m.is_final));
+            if (heard) showHeard(heard, m.speech_final ? Math.max(120, turnPause() - 300) : Math.max(1600, turnPause() + 600));
+        } else if (m.type === "UtteranceEnd" && dg.finals.length && state.live && !dg.guard) {
             clearTimeout(silenceTimer);
             if ($("message-input").value.trim()) send();
         }
     }
 
     function dgPause() {
+        dg.guard = false;
         dg.sending = false;
         dg.finals = [];
         dg.interim = "";
@@ -695,7 +821,7 @@
         const ws = dg.ws;
         dg.ws = null;
         if (ws) {
-            try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "CloseStream" })); } catch { /* ignore */ }
+            try { if (ws.readyState === WebSocket.OPEN && dg.provider !== "elevenlabs") ws.send(JSON.stringify({ type: "CloseStream" })); } catch { /* ignore */ }
             try { ws.close(); } catch { /* ignore */ }
         }
         try { dg.src?.disconnect(); dg.proc?.disconnect(); } catch { /* ignore */ }
@@ -937,6 +1063,61 @@
         });
     }
 
+    // Play speech while it's still being made (first sentence of a live reply), where the browser can.
+    function canStreamAudio() {
+        const MS = window.MediaSource || window.ManagedMediaSource;
+        try { return Boolean(MS && MS.isTypeSupported && MS.isTypeSupported("audio/mpeg") && window.ReadableStream); } catch { return false; }
+    }
+
+    async function playStreamed(text, opts, id, onStart) {
+        const MS = window.MediaSource || window.ManagedMediaSource;
+        const res = await fetch("/api/tts", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "zola" },
+            body: JSON.stringify({ text, voice: opts.voice, rate: opts.rate, stream: true }),
+        });
+        if (!res.ok || !res.body) throw new Error(`voice ${res.status}`);
+        const ms = new MS();
+        const url = URL.createObjectURL(ms);
+        let started = false;
+        try {
+            player.disableRemotePlayback = true; // needed for Safari's ManagedMediaSource
+            await new Promise((resolve) => { ms.addEventListener("sourceopen", resolve, { once: true }); player.src = url; });
+            const sb = ms.addSourceBuffer("audio/mpeg");
+            const append = (chunk) => new Promise((resolve, reject) => {
+                sb.addEventListener("updateend", resolve, { once: true });
+                sb.addEventListener("error", () => reject(new Error("audio append failed")), { once: true });
+                sb.appendBuffer(chunk);
+            });
+            const finished = new Promise((resolve, reject) => {
+                const done = () => { player.onended = player.onerror = player.onpause = null; };
+                player.onended = () => { done(); resolve(); };
+                player.onerror = () => { done(); reject(new Error("playback failed")); };
+                player.onpause = () => { if (id !== speechSeq) { done(); resolve(); } };
+            });
+            const reader = res.body.getReader();
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (id !== speechSeq) { reader.cancel().catch(() => {}); return; }
+                if (done) break;
+                if (!value || !value.byteLength) continue;
+                await append(value);
+                if (!started) {
+                    started = true;
+                    onStart();
+                    await player.play();
+                }
+            }
+            if (ms.readyState === "open") ms.endOfStream();
+            if (!started) throw new Error("no audio");
+            await finished;
+        } catch (e) {
+            if (!started) throw e; // nothing played yet: caller falls back to the normal way
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+
     function setSpeakBtn(btn, on) {
         const label = btn && btn.querySelector("span");
         if (label) label.textContent = on ? "Stop" : "Listen";
@@ -960,9 +1141,9 @@
     // Speak text that is still arriving: push() pieces as they come, end() when it's complete.
     function speakStream(opts = {}) {
         stopSpeaking();
-        if (state.live) stopListening(); // don't let Zola hear herself
+        if (state.live) listenForInterrupt(); // hear the user talk over Zola, but not Zola herself
         const id = ++speechSeq;
-        speech = { id, btn: null };
+        speech = { id, btn: null, spoken: "" };
         const caption = (t) => { if (opts.captions && state.live) hud()?.setZola(t); };
         let raw = "", ended = false, cancelled = false;
         const chunks = [];
@@ -998,6 +1179,25 @@
             for (let i = 0; ; i++) {
                 const text = await next(i);
                 if (text === null || id !== speechSeq) break;
+                speech.spoken = (speech.spoken ? speech.spoken + " " : "") + text;
+                if (i === 0 && !useFace && opts.stream !== false && canStreamAudio()) {
+                    // the first sentence plays while it's still being made; the next ones are fetched meanwhile
+                    const later = () => { for (let k = 1; k < Math.min(chunks.length, 4); k++) get(k).catch(() => {}); };
+                    try {
+                        await playStreamed(text, opts, id, () => {
+                            markTiming("audio");
+                            hudState("speaking");
+                            said = text;
+                            caption(said);
+                            later();
+                        });
+                        if (id !== speechSeq) return;
+                        continue;
+                    } catch (e) {
+                        if (id !== speechSeq) return;
+                        console.warn("[Voice] streamed audio unavailable, using the normal way:", e && e.message);
+                    }
+                }
                 for (let k = i; k < Math.min(chunks.length, i + 3); k++) get(k).catch(() => {});
                 try {
                     const audio = await get(i);
@@ -1007,12 +1207,13 @@
                         const now = performance.now() / 1000;
                         const start = Math.max(playhead, now + ZolaFace.latency);
                         playhead = start + seconds;
-                        setTimeout(() => { if (id === speechSeq) { hudState("speaking"); said = (said ? said + " " : "") + text; caption(said); } }, Math.max(0, (start - now) * 1000));
+                        setTimeout(() => { if (id === speechSeq) { markTiming("audio"); hudState("speaking"); said = (said ? said + " " : "") + text; caption(said); } }, Math.max(0, (start - now) * 1000));
                         continue;
                     }
                     hudState("speaking");
                     said = (said ? said + " " : "") + text;
                     caption(said);
+                    markTiming("audio");
                     try { await playUrl(audio, id); } finally { URL.revokeObjectURL(audio); }
                 } catch (e) {
                     if (id !== speechSeq) return;
@@ -1044,9 +1245,9 @@
         if (togglingOff) return;
         const clean = plainForSpeech(text);
         if (!clean) return;
-        if (state.live) stopListening(); // don't let Zola hear herself
+        if (state.live) listenForInterrupt();
         const id = ++speechSeq;
-        speech = { id, btn };
+        speech = { id, btn, spoken: clean };
         setSpeakBtn(btn, true);
 
         const chunks = chunkSpeech(clean);
@@ -1126,6 +1327,98 @@
         if (name === "routines") loadRoutines();
         if (name === "apps") loadApps();
         if (name === "memory") loadMemory();
+        if (name === "booking") loadBooking();
+    }
+
+    function drawBooking(data) {
+        const b = data.booking;
+        state.booking = data;
+        $("bk-enabled").checked = Boolean(b.enabled);
+        $("bk-status").textContent = b.enabled ? (b.auto ? "On: bookings go straight in" : "On: you confirm each request") : "Off";
+        $("bk-link-row").hidden = !(b.enabled && data.link);
+        $("bk-link").value = data.link || "";
+        $("bk-open").href = data.link || "#";
+        $("bk-requests").hidden = !data.waiting;
+        $("bk-requests").textContent = `${data.waiting} request${data.waiting === 1 ? "" : "s"} waiting: open`;
+        if (!$("bk-slug").value) $("bk-slug").value = b.slug || data.suggested_slug || "";
+        if (b.enabled) $("bk-more").open = true;
+        document.querySelectorAll("#bk-days button").forEach((x) => x.classList.toggle("on", b.days.includes(x.dataset.day)));
+        $("bk-start").value = b.start;
+        $("bk-end").value = b.end;
+        $("bk-lengths").innerHTML = data.lengths.map((m) =>
+            `<label class="check"><input type="checkbox" value="${m}" ${b.lengths.includes(m) ? "checked" : ""}> ${m} min</label>`).join("");
+        $("bk-notice").value = b.notice_hours;
+        $("bk-ahead").value = b.days_ahead;
+        $("bk-buffer").value = b.buffer;
+        $("bk-auto").checked = Boolean(b.auto);
+        $("bk-title").value = b.title || "";
+        $("bk-intro").value = b.intro || "";
+    }
+
+    function drawRequests(data) {
+        const r = data.settings;
+        state.requests = data;
+        $("rq-enabled").checked = Boolean(r.enabled);
+        $("rq-status").textContent = r.enabled ? "On: share the link below" : "Off";
+        $("rq-link-row").hidden = !(r.enabled && data.link);
+        $("rq-link").value = data.link || "";
+        $("rq-open").href = data.link || "#";
+        $("rq-email").checked = r.email_alias !== false;
+        $("rq-alias").value = data.alias || "";
+        $("rq-alias-text").textContent = data.alias || "your +zola address";
+        $("rq-alias-row").hidden = !$("rq-email").checked;
+        $("rq-receipts").checked = Boolean(r.receipts);
+        $("rq-intro").value = r.intro || "";
+        $("bk-slug").value = data.slug || $("bk-slug").value;
+        const fmt = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+        $("rq-list").innerHTML = data.open.length ? data.open.slice().reverse().map((i) =>
+            `<div class="request-item"><span><strong>${escapeHtml(i.title)}</strong><small>${escapeHtml(i.name)}${i.due ? " · due " + escapeHtml(fmt(i.due)) : ""}${i.urgent ? " · urgent" : ""}</small></span>`
+            + `<button type="button" class="btn-ghost" data-done="${escapeHtml(i.id)}">Done</button></div>`).join("")
+            : '<p class="set-hint">None open.</p>';
+        $("rq-chat").hidden = !data.open.length;
+        $("rq-list").querySelectorAll("[data-done]").forEach((b) => b.addEventListener("click", async () => {
+            b.disabled = true;
+            try { await api(`/api/requests/${b.dataset.done}/done`, { method: "POST" }); b.closest(".request-item").remove(); toast("Done", "Ticked off, and its reminders are stopped."); }
+            catch (e) { b.disabled = false; toast("Couldn't mark it done", e.message, "error"); }
+        }));
+    }
+
+    async function loadBooking() {
+        try { drawRequests(await api("/api/requests")); }
+        catch (e) { $("rq-status").textContent = `Couldn't load: ${e.message}`; }
+        try { drawBooking(await api("/api/booking")); }
+        catch (e) { $("bk-status").textContent = `Couldn't load: ${e.message}`; }
+    }
+
+    async function saveRequests() {
+        if (!state.requests) return;
+        const slug = $("bk-slug").value.trim().toLowerCase();
+        drawRequests(await api("/api/requests", {
+            method: "POST",
+            body: {
+                enabled: $("rq-enabled").checked, email_alias: $("rq-email").checked, receipts: $("rq-receipts").checked,
+                intro: $("rq-intro").value, ...(slug && slug !== state.requests.slug ? { slug } : {}),
+            },
+        }));
+    }
+
+    async function saveBooking() {
+        if (!state.booking) return true; // tab never opened: nothing changed
+        const data = await api("/api/booking", {
+            method: "POST",
+            body: {
+                enabled: $("bk-enabled").checked,
+                ...($("bk-slug").value.trim() ? { slug: $("bk-slug").value.trim().toLowerCase() } : {}),
+                days: [...document.querySelectorAll("#bk-days button.on")].map((x) => x.dataset.day),
+                start: $("bk-start").value, end: $("bk-end").value,
+                lengths: [...document.querySelectorAll("#bk-lengths input:checked")].map((x) => Number(x.value)),
+                notice_hours: Number($("bk-notice").value || 0), days_ahead: Number($("bk-ahead").value || 14),
+                buffer: Number($("bk-buffer").value || 0), auto: $("bk-auto").checked,
+                title: $("bk-title").value, intro: $("bk-intro").value,
+            },
+        });
+        drawBooking(data);
+        return true;
     }
 
     async function loadMemory() {
@@ -1188,6 +1481,9 @@
         $("listen-lang").innerHTML = `<option value="">Automatic (${escapeHtml(langs[listenLang()] || listenLang())})</option>`
             + Object.entries(langs).map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`).join("");
         $("listen-lang").value = s.listen_lang || "";
+        $("voice-words").value = s.voice_words || "";
+        $("turn-pause").value = s.turn_pause || "balanced";
+        $("voice-interrupt").checked = s.voice_interrupt !== false;
         $("look-video").hidden = $("look-video").disabled = !state.me?.live_face;
         $("live-look").value = s.live_look === "video" && !state.me?.live_face ? "holo" : (s.live_look || "holo");
         $("face-id").value = s.face_id || "";
@@ -1206,6 +1502,9 @@
         $("call-urgent").disabled = $("test-call").disabled = !caps.calls;
         $("whatsapp-alerts").disabled = $("test-whatsapp").disabled = !caps.whatsapp;
         $("routine-form").hidden = true;
+        state.booking = null;
+        state.requests = null;
+        $("bk-slug").value = "";
         $("settings-modal").hidden = false;
         showTab(typeof tab === "string" ? tab : "alerts");
         refreshPushStatus();
@@ -1234,6 +1533,9 @@
                     voice: $("voice-select").value,
                     voice_rate: Number($("voice-rate").value),
                     listen_lang: $("listen-lang").value,
+                    voice_words: $("voice-words").value,
+                    turn_pause: $("turn-pause").value,
+                    voice_interrupt: $("voice-interrupt").checked,
                     live_look: $("live-look").value,
                     learn_memory: $("learn-memory").checked,
                     ...(state.me?.live_face ? { face_id: $("face-id").value.trim() } : {}),
@@ -1245,6 +1547,8 @@
                 },
             });
             state.me.settings = data.settings;
+            try { await saveRequests(); await saveBooking(); }
+            catch (e) { showTab("booking"); toast("Couldn't save the booking page", e.message, "error"); return false; }
             if (recognition && recognition.lang !== listenLang()) { stopListening(); recognition = null; } // use the new accent next time
             if (dg.active) endVoiceSession();
             if (window.ZolaFace && ZolaFace.ready() && !faceWanted()) closeFace();
@@ -1566,6 +1870,21 @@
             catch (e) { toast("Couldn't clear memory", e.message, "error"); }
         });
         document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+        document.querySelectorAll("#bk-days button").forEach((b) => b.addEventListener("click", () => b.classList.toggle("on")));
+        $("bk-enabled").addEventListener("change", () => {
+            $("bk-status").textContent = $("bk-enabled").checked ? "Turns on when you save" : "Turns off when you save";
+        });
+        document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+            const field = $(b.dataset.copy);
+            try { await navigator.clipboard.writeText(field.value); toast("Copied", "Share it on WhatsApp, in your bio or in your email signature."); }
+            catch { field.select(); }
+        }));
+        $("rq-enabled").addEventListener("change", () => {
+            $("rq-status").textContent = $("rq-enabled").checked ? "Turns on when you save" : "Turns off when you save";
+        });
+        $("rq-email").addEventListener("change", () => { $("rq-alias-row").hidden = !$("rq-email").checked; });
+        $("rq-chat").addEventListener("click", () => { closeSettings(); loadChats(); openChat(state.requests.chat_id); });
+        $("bk-requests").addEventListener("click", () => { closeSettings(); loadChats(); openChat(state.booking.chat_id); });
         $("routine-new").addEventListener("click", () => openRoutineForm(null));
         $("rt-cancel").addEventListener("click", () => { $("routine-form").hidden = true; });
         $("routine-form").addEventListener("submit", submitRoutine);

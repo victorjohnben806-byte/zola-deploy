@@ -522,3 +522,20 @@ body.hud-open { overflow: hidden; }
     .hud-zola { font-size: 16px; }
 }
 .btn-ghost:disabled, .modal input:disabled + span { opacity: .45; cursor: not-allowed; }
+
+/* Booking page settings */
+.bk-link { flex-wrap: nowrap; margin-top: 8px; }
+.bk-link input { flex: 1 1 auto; min-width: 0; font-size: 13.5px; }
+.bk-link .btn-ghost { flex: 0 0 auto; text-decoration: none; }
+#bk-requests { margin-top: 10px; color: var(--amber-text); border-color: var(--amber-line); }
+.request-list { display: grid; gap: 8px; margin-top: 4px; }
+.request-item { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.request-item span { display: grid; min-width: 0; }
+.request-item strong { font-size: 14px; overflow-wrap: anywhere; }
+.request-item small { color: var(--text-3); font-size: 12.5px; }
+.request-item .btn-ghost { flex: 0 0 auto; }
+#rq-chat { margin-top: 10px; }
+.bk-more > summary { cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 8px; list-style: none; padding: 4px 0; }
+.bk-more > summary::-webkit-details-marker { display: none; }
+.bk-more > summary::after { content: "+"; margin-left: auto; color: var(--text-3); font-weight: 500; }
+.bk-more[open] > summary::after { content: "–"; }
