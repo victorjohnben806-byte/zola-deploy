@@ -11,7 +11,7 @@ import os
 import re
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
 from urllib.parse import quote
@@ -33,6 +33,8 @@ from zola_storage import (  # noqa: E402
     user_settings,
 )
 import zola_agent as zagent  # noqa: E402
+import zola_booking  # noqa: E402
+import zola_requests  # noqa: E402
 import zola_calls  # noqa: E402
 import zola_face  # noqa: E402
 import zola_push  # noqa: E402
@@ -73,7 +75,7 @@ def security_headers(resp):
         "img-src 'self' data: blob: https:; "
         "media-src 'self' blob: mediastream:; "
         # Deepgram (voice input), and Simli + its LiveKit video servers (talking face)
-        "connect-src 'self' wss://api.deepgram.com https://esm.sh https://*.simli.ai wss://*.simli.ai https://*.simli.com wss://*.simli.com "
+        "connect-src 'self' wss://api.deepgram.com wss://api.elevenlabs.io https://esm.sh https://*.simli.ai wss://*.simli.ai https://*.simli.com wss://*.simli.com "
         "https://*.livekit.cloud wss://*.livekit.cloud; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
@@ -301,6 +303,15 @@ def setup_check():
             row(True, "langchain-anthropic", "installed")
         except ImportError:
             row(False, "langchain-anthropic", "not installed - make sure requirements.txt has langchain-anthropic, then redeploy")
+        if getattr(cfg, "CLAUDE_WEB_SEARCH", False):
+            if getattr(zagent, "_SERVER_SEARCH", {}).get("off"):
+                row(False, "Web search", "Anthropic refused Claude's web search, so Zola is using the free search. Allow web search "
+                    "for your organisation in the Claude Console, then redeploy (or set CLAUDE_WEB_SEARCH=0 to stop trying)")
+            else:
+                row(True, "Web search", f"Claude's own (up to {cfg.WEB_SEARCH_MAX_USES} searches per reply, {cfg.AGENT_WEB_SEARCH_MAX_USES} per agent step; "
+                    "about $10 per 1,000 searches). If it isn't allowed in the Claude Console, Zola falls back to the free search")
+        else:
+            row(True, "Web search", "free search (set CLAUDE_WEB_SEARCH=1 for Claude's own, better results)")
         for setting, model in (("CLAUDE_MODEL", cfg.LLM_MODEL), ("AGENT_MODEL", cfg.AGENT_MODEL)):
             if not model or (setting == "AGENT_MODEL" and model == cfg.LLM_MODEL) or not model.startswith("claude"):
                 continue
@@ -368,6 +379,16 @@ def setup_check():
             row(False, "Who can use the notetaker", "nobody yet: add FIREFLIES_OWNER_EMAILS with your email address")
     else:
         row(True, "Fireflies (meeting notetaker)", "not set up (optional): add FIREFLIES_API_KEY to let Zola send a notetaker into meetings")
+    stt = zola_stt.providers()
+    if not stt:
+        row(True, "Voice input", "the browser's own speech recognition (add ELEVENLABS_API_KEY or DEEPGRAM_API_KEY for much better accuracy)")
+    for n_, provider in enumerate(stt):
+        label = {"elevenlabs": "ElevenLabs Scribe", "deepgram": "Deepgram"}[provider]
+        try:
+            zola_stt.eleven_token() if provider == "elevenlabs" else zola_stt.grant_token()
+            row(True, "Voice input", f"{label} works" + (" (used first)" if n_ == 0 and len(stt) > 1 else " (backup)" if n_ else ""))
+        except Exception as e:
+            row(False, "Voice input", f"{label}: {e}" if isinstance(e, PermissionError) else f"{label} didn't answer ({type(e).__name__})")
     ok, note = zola_face.check()
     row(ok, "Talking face (Simli)", note)
     try:
@@ -415,7 +436,7 @@ def api_me():
         picture=user.get("picture", ""),
         timezone=user.get("timezone") or cfg.DEFAULT_TIMEZONE,
         settings=user_settings(email, user),
-        voice_input="deepgram" if zola_stt.configured() else "browser",
+        voice_input="cloud" if zola_stt.configured() else "browser",
         live_face=zola_face.allowed(email),
         ai_model=cfg.LLM_MODEL,
         money_tracking=bool(_money_on(email)),
@@ -517,6 +538,12 @@ def api_settings(email):
             if fid and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", fid):
                 return jsonify(status="error", message="That doesn't look like a Simli face ID (copy it from app.simli.com)."), 400
             changes["face_id"] = fid
+        if isinstance(data.get("voice_interrupt"), bool):
+            changes["voice_interrupt"] = data["voice_interrupt"]
+        if data.get("turn_pause") in ("fast", "balanced", "patient"):
+            changes["turn_pause"] = data["turn_pause"]
+        if isinstance(data.get("voice_words"), str):
+            changes["voice_words"] = re.sub(r"[ \t]+", " ", data["voice_words"]).strip()[:600]
         if data.get("listen_lang") in ("", *cfg.LISTEN_LANGS):
             changes["listen_lang"] = data["listen_lang"]
         if "voice_rate" in data:
@@ -634,6 +661,176 @@ def api_waitlist():
     return _cors(jsonify(status="success", already=not added))
 
 
+# ---------------------------------------------------------------- booking page (public)
+_BOOK_HITS: dict[str, list[float]] = {}
+
+
+def _book_limited(kind: str, per_hour: int) -> bool:
+    ip = (request.access_route[0] if request.access_route else request.remote_addr) or "?"
+    key, now = f"{kind}:{ip}", time.time()
+    hits = [t for t in _BOOK_HITS.get(key, []) if now - t < 3600]
+    if len(hits) >= per_hour:
+        return True
+    _BOOK_HITS[key] = hits + [now]
+    if len(_BOOK_HITS) > 5000:  # keep memory bounded
+        for k in list(_BOOK_HITS)[:1000]:
+            del _BOOK_HITS[k]
+    return False
+
+
+def _book_owner_services(slug: str):
+    owner = zola_booking.owner_for(slug)
+    if not owner:
+        return None, None
+    try:
+        return owner, zagent.GoogleServices(zagent.get_credentials(owner))
+    except Exception as e:
+        print(f"[Booking] calendar unavailable for /book/{slug}: {e!r}")
+        return owner, None
+
+
+@app.route("/book/<slug>")
+def book_page(slug):
+    owner = zola_booking.owner_for(slug)
+    if not owner:
+        return render_template("book.html", v=ASSET_VERSION, info=None, slug=""), 404
+    return render_template("book.html", v=ASSET_VERSION, info=zola_booking.public_info(owner), slug=slug.lower())
+
+
+@app.route("/api/book/<slug>/slots")
+def book_slots(slug):
+    if _book_limited("slots", 120):
+        return jsonify(status="error", message="Too many tries from this network. Please wait a bit."), 429
+    owner, services = _book_owner_services(slug)
+    if not owner:
+        return jsonify(status="error", message="This booking page doesn't exist or is turned off."), 404
+    if not services:
+        return jsonify(status="error", message="This booking page isn't available right now. Please try again later."), 503
+    try:
+        minutes = int(request.args.get("minutes") or 0)
+        slots = zola_booking.free_slots(services, owner, minutes)
+    except zola_booking.BookingError as e:
+        return jsonify(status="error", message=str(e)), 400
+    except Exception as e:
+        print(f"[Booking] slots failed for /book/{slug}: {e!r}")
+        return jsonify(status="error", message="This booking page isn't available right now. Please try again later."), 503
+    return jsonify(status="success", slots=[t.isoformat() for t in slots[:400]])
+
+
+@app.route("/api/book/<slug>", methods=["POST"])
+def book_request(slug):
+    data = request.get_json(silent=True) or {}
+    if data.get("website"):  # hidden field only bots fill in
+        return jsonify(status="success", result="requested", message="Request sent.")
+    if _book_limited("request", 5):
+        return jsonify(status="error", message="Too many requests from this network. Please try again later."), 429
+    owner, services = _book_owner_services(slug)
+    if not owner:
+        return jsonify(status="error", message="This booking page doesn't exist or is turned off."), 404
+    if not services:
+        return jsonify(status="error", message="This booking page isn't available right now. Please try again later."), 503
+    try:
+        out = zola_booking.request_time(services, owner, data)
+    except zola_booking.BookingError as e:
+        return jsonify(status="error", message=str(e)), 400
+    except Exception as e:
+        print(f"[Booking] request failed for /book/{slug}: {e!r}")
+        return jsonify(status="error", message="Something went wrong sending that. Please try again."), 500
+    return jsonify(status="success", result=out["status"], message=out["message"])
+
+
+@app.route("/ask/<slug>")
+def ask_page(slug):
+    owner = zola_requests.owner_for(slug)
+    if not owner:
+        return render_template("ask.html", v=ASSET_VERSION, info=None, slug=""), 404
+    return render_template("ask.html", v=ASSET_VERSION, info=zola_requests.public_info(owner), slug=slug.lower())
+
+
+@app.route("/api/ask/<slug>", methods=["POST"])
+def ask_submit(slug):
+    data = request.get_json(silent=True) or {}
+    if data.get("website"):  # hidden field only bots fill in
+        return jsonify(status="success", message="Sent.")
+    if _book_limited("ask", 6):
+        return jsonify(status="error", message="Too many requests from this network. Please try again later."), 429
+    owner = zola_requests.owner_for(slug)
+    if not owner:
+        return jsonify(status="error", message="This page doesn't exist or is turned off."), 404
+    due = None
+    if data.get("due"):
+        try:
+            due = datetime.fromisoformat(str(data["due"]).replace("Z", "+00:00"))
+            if due.tzinfo is None:
+                raise ValueError
+        except ValueError:
+            return jsonify(status="error", message="Pick the deadline again."), 400
+    try:
+        services = zagent.GoogleServices(zagent.get_credentials(owner))
+    except Exception as e:
+        print(f"[Requests] Google unavailable for /ask/{slug}: {e!r}")
+        services = None  # still saved and reminded; just no Google Task
+    try:
+        item = zola_requests.submit(services, owner, data.get("name", ""), data.get("contact", ""), data.get("text", ""), due=due)
+    except zola_requests.RequestError as e:
+        return jsonify(status="error", message=str(e)), 400
+    except Exception as e:
+        print(f"[Requests] submit failed for /ask/{slug}: {e!r}")
+        return jsonify(status="error", message="Something went wrong sending that. Please try again."), 500
+    first = zola_requests.first_name(owner)
+    when = ""
+    if item["due"]:
+        when = " for " + datetime.fromisoformat(item["due"]).astimezone(ZoneInfo(zola_requests.user_tz(owner))).strftime("%a %d %b, %H:%M")
+    return jsonify(status="success", title=item["title"],
+                   message=f"Sent. Zola has added it to {first}'s to-do list{when} and will remind {first}.")
+
+
+@app.route("/api/requests", methods=["GET", "POST"])
+@api
+def api_requests(email):
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        try:
+            zola_requests.update(email, **{k: data[k] for k in ("enabled", "slug", "intro", "receipts", "email_alias") if k in data})
+        except zola_booking.BookingError as e:
+            return jsonify(status="error", message=str(e)), 400
+    s = zola_requests.settings(email)
+    open_items = [i for i in zola_requests.items(email) if i["status"] == "open"]
+    return jsonify(status="success", settings=s, link=zola_requests.link(email), alias=zola_requests.alias(email),
+                   slug=zola_requests.slug(email) or zola_booking._suggest_slug(email), chat_id=zola_requests.chat_id(email),
+                   open=[{k: i[k] for k in ("id", "name", "title", "due", "urgent")} for i in open_items][-50:])
+
+
+@app.route("/api/requests/<rid>/done", methods=["POST"])
+@api
+def api_request_done(email, rid):
+    try:
+        services = zagent.GoogleServices(zagent.get_credentials(email))
+    except Exception:
+        services = None
+    item = zola_requests.complete(services, email, rid)
+    if not item:
+        return jsonify(status="error", message="That request was already done or doesn't exist."), 404
+    return jsonify(status="success")
+
+
+@app.route("/api/booking", methods=["GET", "POST"])
+@api
+def api_booking(email):
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        fields = {k: data[k] for k in ("enabled", "slug", "title", "intro", "days", "start", "end", "lengths", "notice_hours",
+                                       "days_ahead", "buffer", "auto") if k in data}
+        try:
+            zola_booking.update(email, **fields)
+        except (zola_booking.BookingError, TypeError, ValueError) as e:
+            return jsonify(status="error", message=str(e) if isinstance(e, zola_booking.BookingError) else "Check the booking settings."), 400
+    s = zola_booking.settings(email)
+    return jsonify(status="success", booking=s, link=zola_booking.link(email), chat_id=zola_booking.chat_id(email),
+                   waiting=len(zagent.open_actions(email, kind="booking")), lengths=list(zola_booking.LENGTHS),
+                   suggested_slug=s["slug"] or zola_booking._suggest_slug(email))
+
+
 # ---------------------------------------------------------------- Twilio voice webhooks
 def _twilio_ok() -> bool:
     url = cfg.PUBLIC_BASE_URL + request.path + (("?" + request.query_string.decode()) if request.query_string else "")
@@ -681,6 +878,23 @@ def api_tts(email):
     s = user_settings(email)
     voice = str(data.get("voice") or s["voice"])
     rate = data.get("rate", s["voice_rate"])
+    if data.get("stream"):
+        # Live voice: send the audio as it's made so the first words play sooner
+        gen = zola_voice.synthesize_stream(text, voice, rate)
+        try:
+            first = next(gen)
+        except Exception as e:
+            print(f"[Voice] TTS failed: {e!r}")
+            return jsonify(status="error", code="tts", message="The AI voice isn't available right now."), 503
+
+        def body():
+            yield first
+            try:
+                yield from gen
+            except Exception as e:
+                print(f"[Voice] TTS stream ended early: {e!r}")
+
+        return Response(body(), mimetype="audio/mpeg", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
     try:
         audio = zola_voice.synthesize(text, voice, rate)
     except Exception as e:
@@ -781,26 +995,25 @@ def api_face_token(email):
 @app.route("/api/stt/token", methods=["POST"])
 @api
 def api_stt_token(email):
-    """A short-lived pass for the browser to stream voice to Deepgram (never the real key)."""
+    """A short-lived pass for the browser to stream voice to the speech service (never the real key)."""
     if not zola_stt.configured():
-        return jsonify(status="error", message="Deepgram isn't set up."), 404
+        return jsonify(status="error", message="Cloud speech recognition isn't set up."), 404
     now = time.time()
     hits = [t for t in _stt_hits.get(email, []) if now - t < 3600]
     if len(hits) >= 120:
         return jsonify(status="error", message="Too many voice sessions this hour. Try again later."), 429
     _stt_hits[email] = hits + [now]
-    try:
-        grant = zola_stt.grant_token()
-    except Exception as e:
-        print(f"[Voice] Deepgram token failed: {e!r}")
-        return jsonify(status="error", message="Voice recognition is unavailable right now."), 502
+    avoid = set((request.get_json(silent=True) or {}).get("avoid") or [])
     settings = user_settings(email)
     user = get_user(email)
-    return jsonify(
-        status="success", token=grant["token"], url=zola_stt.LISTEN_URL, model=cfg.DEEPGRAM_MODEL,
-        language=zola_stt.language_for(settings.get("listen_lang") or "en-NG"),
-        keyterms=[t for t in {"Zola", _first_name(user, email)} if t],
-    )
+    words = zola_stt.vocabulary(email, user, settings)
+    for provider in [p for p in zola_stt.providers() if p not in avoid]:
+        try:
+            grant = zola_stt.grant_for(provider, settings.get("listen_lang") or "en-NG", words)
+            return jsonify(status="success", **grant)
+        except Exception as e:
+            print(f"[Voice] {provider} token failed: {e!r}")
+    return jsonify(status="error", message="Voice recognition is unavailable right now."), 502
 
 
 @app.route("/api/push/key")

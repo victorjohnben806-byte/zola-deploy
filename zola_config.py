@@ -46,9 +46,14 @@ if USE_CLAUDE:
     # Specialist agents (career, leads, research, your own) do fewer, bigger jobs where quality
     # matters more than speed, so they get the stronger model. Set to claude-haiku-5-5 to save money.
     AGENT_MODEL = os.getenv("AGENT_MODEL", "claude-sonnet-5-5")
-    if not (os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS")):
-        LLM_MAX_TOKENS = 4096  # room to write a whole document in one go
-LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS") or "2048")
+# Claude gets room to write a whole document in one go
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS") or os.getenv("GROQ_MAX_TOKENS") or ("4096" if USE_CLAUDE else "2048"))
+# Claude's own web search (Anthropic runs the searches: far better results than the free search).
+# About $10 per 1,000 searches. Web search must be allowed for your organisation in the Claude Console.
+# Set CLAUDE_WEB_SEARCH=0 to use the free search instead.
+CLAUDE_WEB_SEARCH = USE_CLAUDE and os.getenv("CLAUDE_WEB_SEARCH", "1").strip().lower() not in ("0", "false", "off", "no")
+WEB_SEARCH_MAX_USES = int(os.getenv("WEB_SEARCH_MAX_USES", "5"))  # per reply from Zola
+AGENT_WEB_SEARCH_MAX_USES = int(os.getenv("AGENT_WEB_SEARCH_MAX_USES", "10"))  # per step of a specialist agent
 LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low")  # gpt-oss: low | medium | high
 # How much past conversation is sent with each request (characters, ~4 per token)
 HISTORY_CHAR_BUDGET = int(os.getenv("ZOLA_HISTORY_CHARS", "16000"))
@@ -82,6 +87,10 @@ ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5")
 # Optional: Deepgram speech recognition for voice input (much more accurate than the browser's).
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
 DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3")
+# Which speech recognition to use: auto = ElevenLabs Scribe if ELEVENLABS_API_KEY is set (best with accents),
+# else Deepgram if DEEPGRAM_API_KEY is set, else the browser's own. Or force: elevenlabs / deepgram / browser.
+STT_PROVIDER = os.getenv("STT_PROVIDER", "auto").strip().lower()
+ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2_realtime")
 
 # ---- Web push (VAPID). Leave empty and Zola generates and stores a key pair itself.
 VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
@@ -92,6 +101,9 @@ EMAIL_ALERT_MODES = ("smart", "important", "all", "off")
 DEFAULT_SETTINGS = {
     "email_alerts": "smart", "alert_criteria": "", "voice": TTS_DEFAULT_VOICE, "voice_rate": 0,
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
+    "voice_words": "",
+    "voice_interrupt": True,  # live voice: talk over Zola to interrupt her
+    "turn_pause": "balanced",  # how long a pause ends your turn in live voice: fast / balanced / patient  # names and words voice input should listen out for, comma separated
     "listen_lang": "",  # speech recognition accent for voice input; "" = pick from the browser and timezone
     "learn_memory": True,  # learn lasting facts from chats (Settings > Memory)
     "live_look": "holo",  # live voice shows: holo (holographic face), orb, or video (realistic Simli face)

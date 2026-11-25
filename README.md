@@ -196,6 +196,56 @@ The face closes when you end live voice, when you close the tab, or after 2 quie
 
 Say "start tracking my expenses". Zola makes a **Zola - Money** Google Sheet in your Drive, reads bank alert emails from the last 30 days (GTBank, Access, Zenith, UBA, First Bank, Kuda, Opay, Moniepoint, PalmPay and others) and keeps adding new ones every half hour (`MONEY_SCAN_MINUTES`). You can also tell it ("I spent 5k on fuel") or send a photo of a receipt. Ask things like "how much did I spend on food this month?" or "set a ₦60,000 budget for eating out" (it warns you at 80% and 100%). Banks that only send SMS alerts won't show up until you turn on email alerts in the bank's app.
 
+## Web search
+
+With Claude on, Zola uses Claude's own web search (Anthropic runs the searches, with far better results than the free search). It costs about $10 per 1,000 searches on top of the normal Claude usage, capped at 5 searches per reply (`WEB_SEARCH_MAX_USES`) and 10 per step for specialist agents (`AGENT_WEB_SEARCH_MAX_USES`). Web search has to be allowed for your organisation in the Claude Console; if Anthropic refuses it, Zola switches to the free search on its own and /setup-check shows it. Set `CLAUDE_WEB_SEARCH=0` to always use the free search.
+
+Specialist agents now get warned when they're close to their step limit, and if they still run out they write up what they found instead of returning nothing.
+
+## Requests from people
+
+Instead of people asking you directly ("can you send me X by Friday?"), they send it to Zola, which adds it to your to-do list and reminds you. Turn it on in Settings > Requests, then share either:
+
+- **Your request page**: `https://<your-zola>/ask/<name>`. People write what they need, optionally pick a deadline, and leave their name (plus an email or phone number if they want). It works from WhatsApp, Instagram, anywhere.
+- **Your +zola email address**: `yourname+zola@gmail.com`. Gmail delivers it to your normal inbox; Zola turns each new email sent to it into a request (checked every few minutes), instead of a normal email alert.
+
+For each request, Zola:
+- works out a short to-do and the deadline from their words (e.g. "by Friday 5pm"). Their text is only ever treated as information, never as instructions;
+- adds it to Google Tasks (with the due date) and sets reminders: the morning before, 3 hours before, and at the deadline (or the next morning if there's no deadline);
+- notifies you now (and on WhatsApp if alerts are on), and keeps it in your "Requests from people" chat.
+
+Ask Zola "what have people asked me to do?", or "I've sent Ada the deck, mark it done and tell her". Marking it done ticks off the Google Task, stops the reminders, and can draft a "done" email for you to confirm. Optional: email people a "got it" note (off by default). Code: `zola_requests.py`, `templates/ask.html`, `static/ask.js`.
+
+## Voice input accuracy
+
+Zola picks the best speech recognition you've set up: **ElevenLabs Scribe** first (uses your existing `ELEVENLABS_API_KEY`; very good with accents), then **Deepgram**, then the browser's own. Set `STT_PROVIDER` to `elevenlabs`, `deepgram` or `browser` to choose. Both cloud services get a list of words to listen out for: your name, people, companies and places Zola knows about you, your apps, and anything you add in Settings > Voice > "Names and words Zola should listen for". If ElevenLabs refuses (for example the key doesn't have the Speech to Text permission), Zola switches to Deepgram on its own; /setup-check shows a "Voice input" row.
+
+## Live voice speed
+
+Live voice is built to feel like a conversation:
+- Your words stream to speech recognition as you talk; your turn ends after a short pause (Settings > Voice: "a moment" 0.45s, "about half a second" 0.7s (default), or "about a second" 1.2s).
+- Claude's reply streams back word by word, and Zola starts speaking at the first sentence. That first sentence's audio is played while it's still being made (streamed MP3), and the next sentences are prepared while it plays. Short phrases Zola says often are kept ready in memory.
+- You can talk over Zola: she stops and listens (Settings > Voice > "Let me interrupt Zola by talking"; cloud speech recognition only). Her own voice coming back through the mic is recognised and ignored.
+- The live screen shows REPLY · 1.2s: the time from your last word to Zola's first sound. Hover it (or check the browser console) for the split: pause, thinking, voice.
+
+If replies are slow only on the first message after a while, Render may have put the server to sleep (free plan); a paid instance stays awake.
+
+## Booking page
+
+Other people can't chat with Zola, but they can ask for time on your calendar through your booking page: Settings > Booking > "Turn on my booking page", then share the link (`https://<your-zola>/book/<name>`). Or tell Zola: "turn on my booking page, weekdays 10 to 4, 30-minute calls".
+
+- Visitors pick a length and a free time (worked out from your Google Calendar's free/busy; they never see what's in it), give their name and email, and say what it's about. Times show in their own time zone.
+- Each request becomes a card in your "Booking requests" chat, with a notification (and WhatsApp, if alerts are on). Confirm creates the event with a Google Meet link and emails them the invite. Cancel emails them politely, with the link to pick another time.
+- A requested time is held so nobody else can ask for it. Requests you don't answer expire 15 minutes before the start, and the person is told.
+- Optional: "Book automatically" skips your Confirm.
+- Spam limits: 5 requests an hour per network, a hidden bot trap, and at most 25 requests waiting.
+
+Code: `zola_booking.py`, `templates/book.html`, `static/book.js`, `static/book.css`. Settings are stored under `booking:<email>`.
+
+## Subscription reminders
+
+Zola never pays for anything and never stores card numbers. Tell it about a subscription ("Canva Pro renews on the 28th, ₦18,500 a month, I pay with my virtual card") and it reminds you a few days before each renewal (3 by default, between 8am and 9pm), in the app, as a push notification, and on WhatsApp if WhatsApp alerts are on. Renewal dates move on by themselves. Ask "what subscriptions do I have?" for the list and a monthly total. With expense tracking on, "find my subscriptions" looks for payments that repeat. Saved in the database under `subs:<email>` (zola_subs.py).
+
 ## Specialist agents
 
 For bigger jobs Zola hands the work to a specialist and reports back:

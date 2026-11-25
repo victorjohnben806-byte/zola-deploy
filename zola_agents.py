@@ -64,7 +64,10 @@ BUILT_IN["research"] = {
 - Cross-check important facts in a second source. Where sources disagree or you couldn't confirm something, say so instead of smoothing it over.
 - If {first} has related files or emails, use them too when relevant.
 - Short answers: reply directly with the sources as links. Longer work: write a Google Doc (create_drive_document) with a summary up top, the findings in sections, and a Sources list with links; then reply with the key points and the link.
-- Never make up facts, numbers, quotes or links.""",
+- Work in rounds: search, read the 3-6 most promising pages, then decide what's still missing. Stop gathering once you can answer well; a clear report from good sources beats more searching.
+- If a page won't open (blocked, needs sign-in), don't retry it: use another source, or the search result itself if it states the fact, and say so.
+- If results are off-topic, rephrase the search (more specific words, the organisation's name, the country, the year) instead of reading weak pages.
+- Never make up facts, numbers, quotes, dates or links. If you couldn't confirm something, say so.""",
 }
 
 APP_GROUPS = {  # what a custom agent can be given, in the user's words
@@ -165,7 +168,7 @@ def prompt(agent: dict, first: str, today: str, user_tz: str, agent_notes: list[
 You're working for Zola, {first}'s personal assistant, which passed you this task. Today is {today} ({user_tz}).
 What you've noted before for {first} (use it; save new lasting facts with remember):
 {remembered}
-Rules: only say something is done when a tool result confirms it. If you need information only {first} has, stop and say exactly what you need. Keep your final report short and give links to anything you made."""
+Rules: only say something is done when a tool result confirms it. If you need information only {first} has, stop and say exactly what you need. Keep your final report short and give links to anything you made. Never present a date, deadline, figure or fact you didn't find in a tool result as checked."""
 
 
 def summary_line(email: str) -> str:

@@ -160,7 +160,15 @@ def check_inbox(email: str):
     for w in store.get(f"watches:{email}", []) or []:
         queries.append((f"({w['query']}) newer_than:2d", w.get("label") or "Inbox watch", "watch"))
     if mode in ALERT_QUERIES:
-        queries.append((ALERT_QUERIES[mode], "", mode))
+        q = ALERT_QUERIES[mode]
+        try:
+            import zola_requests
+
+            if zola_requests.settings(email)["email_alias"]:
+                q += f" -to:{zola_requests.alias(email)}"  # those become requests instead of alerts
+        except Exception:
+            pass
+        queries.append((q, "", mode))
 
     alerts = []  # (title, body, link)
     to_triage = []
@@ -262,7 +270,29 @@ def _loop():
                         pass
             except Exception as e:
                 print(f"[Engine] Expense tracking failed for {email}: {e}")
+            try:
+                import zola_booking
+                from zola_agent import GoogleServices as _GS, get_credentials as _creds
+
+                zola_booking.expire_due(email, lambda: _GS(_creds(email)))
+            except Exception as e:
+                print(f"[Engine] Booking expiry failed for {email}: {e}")
+            try:
+                import zola_subs
+
+                zola_subs.run_due(email, notify)
+            except Exception as e:
+                print(f"[Engine] Subscription reminders failed for {email}: {e}")
             if tick % EMAIL_CHECK_EVERY == 1:
+                try:
+                    import zola_requests
+
+                    if zola_requests.settings(email)["email_alias"]:
+                        from zola_agent import GoogleServices as _GS2, get_credentials as _creds2
+
+                        zola_requests.scan_email(email, _GS2(_creds2(email)))
+                except Exception as e:
+                    print(f"[Engine] +zola requests failed for {email}: {e}")
                 try:
                     check_inbox(email)
                 except Exception as e:
