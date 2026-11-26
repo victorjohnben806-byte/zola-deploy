@@ -554,3 +554,5 @@ body.hud-open { overflow: hidden; }
 .call-btn.decline { background: #dc2626; }
 @keyframes ring-pulse { 0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55); } 100% { box-shadow: 0 0 0 22px rgba(37, 99, 235, 0); } }
 @media (prefers-reduced-motion: reduce) { .call-ring-pulse { animation: none; } }
+.ringtone-row select { flex: 1 1 auto; min-width: 0; }
+.ringtone-row .btn-ghost { flex: 0 0 auto; }

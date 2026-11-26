@@ -6,19 +6,29 @@ self.addEventListener("push", (event) => {
     let data = {};
     try { data = event.data ? event.data.json() : {}; } catch (e) { data = { body: event.data ? event.data.text() : "" }; }
     const title = data.title || "Zola";
-    event.waitUntil(
-        self.registration.showNotification(title, {
-            body: data.body || "",
-            icon: "/static/icons/icon-192.png",
-            badge: "/static/icons/badge-96.png",
-            tag: data.tag || undefined,
-            renotify: Boolean(data.tag),
-            data: { url: data.url || "/", act: data.act || null },
-            actions: Array.isArray(data.actions) ? data.actions.slice(0, 2) : [],
-            requireInteraction: Boolean(data.ring),
-        })
-    );
+    event.waitUntil(show(title, data));
 });
+
+async function show(title, data) {
+    if (data.ring) {
+        // Zola is open and on screen: let the page ring (with your chosen ringtone) instead of a notification
+        const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        const seen = open.find((c) => c.visibilityState === "visible");
+        if (seen) { seen.postMessage({ type: "ring", url: data.url || "/" }); return; }
+    }
+    return self.registration.showNotification(title, {
+        body: data.body || "",
+        icon: "/static/icons/icon-192.png",
+        badge: "/static/icons/badge-96.png",
+        tag: data.tag || undefined,
+        renotify: Boolean(data.tag),
+        data: { url: data.url || "/", act: data.act || null },
+        actions: Array.isArray(data.actions) ? data.actions.slice(0, 2) : [],
+        requireInteraction: Boolean(data.ring),
+        // calls vibrate like a phone ringing, so they feel different from other alerts
+        vibrate: data.ring ? [500, 250, 500, 1200, 500, 250, 500, 1200, 500, 250, 500] : undefined,
+    });
+}
 
 // Buttons on a notification (Done / Snooze, Urgent / Not urgent) work without opening Zola.
 async function runAction(act, choice) {

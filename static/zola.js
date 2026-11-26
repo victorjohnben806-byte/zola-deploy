@@ -114,28 +114,100 @@
     }
 
     // ---- calls through the app (no phone line needed): ring, answer, then talk in live voice
+    function isMobileDevice() {
+        if (navigator.userAgentData && typeof navigator.userAgentData.mobile === "boolean") return navigator.userAgentData.mobile;
+        return /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    }
+    const ringsHere = () => state.me?.settings?.call_ring_on === "all" || isMobileDevice();
+
+    // Ringtones are made in the browser (no files to download); "My own sound" is kept on this device only.
+    const RINGTONES = {
+        classic: { every: 3, notes: [[0, 440, 0.4, "sine"], [0, 480, 0.4, "sine"], [0.5, 440, 0.4, "sine"], [0.5, 480, 0.4, "sine"]] },
+        marimba: { every: 2.4, notes: [[0, 659, 0.25, "triangle"], [0.18, 784, 0.25, "triangle"], [0.36, 988, 0.3, "triangle"], [0.6, 784, 0.25, "triangle"], [0.78, 988, 0.4, "triangle"]] },
+        chime: { every: 3.2, notes: [[0, 880, 0.9, "sine"], [0.35, 660, 1.1, "sine"]] },
+        pulse: { every: 1.6, notes: [[0, 520, 0.15, "square"], [0.22, 520, 0.15, "square"], [0.44, 520, 0.15, "square"]] },
+    };
+    const ringChoice = () => { try { return localStorage.getItem("zola_ringtone") || "classic"; } catch { return "classic"; } };
+    const ringFile = () => { try { return localStorage.getItem("zola_ringtone_file") || ""; } catch { return ""; } };
+
     let ringer = null;
-    function startRingtone() {
-        try {
-            const ctx = new (window.AudioContext || window.webkitAudioContext)();
-            const beep = () => {
-                [0, 0.45].forEach((at) => {
-                    const o = ctx.createOscillator(), g = ctx.createGain();
-                    o.frequency.value = 440; o.type = "sine";
-                    g.gain.setValueAtTime(0.0001, ctx.currentTime + at);
-                    g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + at + 0.05);
-                    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + at + 0.35);
+    function startRingtone(choice = ringChoice(), vibrate = true) {
+        stopRingtone();
+        if (choice === "custom" && ringFile()) {
+            const a = new Audio(ringFile());
+            a.loop = true;
+            a.play().catch(() => {});
+            ringer = { stop: () => { a.pause(); a.src = ""; } };
+        } else {
+            try {
+                const tone = RINGTONES[choice] || RINGTONES.classic;
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const play = () => tone.notes.forEach(([at, freq, len, type]) => {
+                    const o = ctx.createOscillator(), g = ctx.createGain(), t0 = ctx.currentTime + at;
+                    o.frequency.value = freq; o.type = type;
+                    g.gain.setValueAtTime(0.0001, t0);
+                    g.gain.exponentialRampToValueAtTime(type === "square" ? 0.06 : 0.18, t0 + 0.03);
+                    g.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
                     o.connect(g).connect(ctx.destination);
-                    o.start(ctx.currentTime + at); o.stop(ctx.currentTime + at + 0.4);
+                    o.start(t0); o.stop(t0 + len + 0.05);
                 });
-            };
-            beep();
-            const t = setInterval(beep, 2500);
-            ringer = { stop: () => { clearInterval(t); ctx.close().catch(() => {}); } };
-        } catch { ringer = null; }
-        if (navigator.vibrate) navigator.vibrate([400, 200, 400, 1500, 400, 200, 400]);
+                play();
+                const t = setInterval(play, tone.every * 1000);
+                ringer = { stop: () => { clearInterval(t); ctx.close().catch(() => {}); } };
+            } catch { ringer = null; }
+        }
+        if (vibrate && navigator.vibrate) navigator.vibrate([500, 250, 500, 1200, 500, 250, 500, 1200, 500, 250, 500]);
     }
     function stopRingtone() { if (ringer) ringer.stop(); ringer = null; if (navigator.vibrate) navigator.vibrate(0); }
+
+    function setupRingtoneSettings() {
+        const sel = $("ringtone");
+        sel.value = ringChoice() === "custom" && !ringFile() ? "classic" : ringChoice();
+        const hint = () => {
+            const own = ringFile() ? " Your own sound is saved on this device." : "";
+            $("ringtone-hint").textContent = "When Zola is closed, calls use your phone's notification sound for Zola, with a long ring-like vibration, and stay on screen until you answer." + own;
+        };
+        hint();
+        sel.onchange = () => {
+            if (sel.value === "custom") { $("ringtone-file").click(); return; }
+            try { localStorage.setItem("zola_ringtone", sel.value); } catch { /* ignore */ }
+        };
+        $("ringtone-file").onchange = () => {
+            const f = $("ringtone-file").files[0];
+            $("ringtone-file").value = "";
+            if (!f) { sel.value = ringChoice(); return; }
+            if (f.size > 1.5 * 1024 * 1024) { toast("That sound is too big", "Pick a sound under 1.5 MB (a short clip works best).", "error"); sel.value = ringChoice(); return; }
+            const r = new FileReader();
+            r.onload = () => {
+                try {
+                    localStorage.setItem("zola_ringtone_file", r.result);
+                    localStorage.setItem("zola_ringtone", "custom");
+                    sel.value = "custom";
+                    toast("Ringtone set", f.name);
+                } catch { toast("Couldn't save that sound", "This browser has no room for it. Try a shorter clip.", "error"); sel.value = "classic"; }
+                hint();
+            };
+            r.readAsDataURL(f);
+        };
+        $("ringtone-play").onclick = () => {
+            const btn = $("ringtone-play");
+            if (ringer) { stopRingtone(); btn.textContent = "Play"; return; }
+            startRingtone(sel.value, false);
+            btn.textContent = "Stop";
+            setTimeout(() => { if (btn.textContent === "Stop") { stopRingtone(); btn.textContent = "Play"; } }, 6000);
+        };
+    }
+
+    // A call push while Zola is open on this device: ring on screen instead of a second notification sound.
+    if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.addEventListener("message", (e) => {
+            const d = e.data || {};
+            if (d.type === "ring" && d.url) {
+                const id = new URL(d.url, location.origin).searchParams.get("call");
+                if (id && ringsHere()) ringInApp(id);
+            }
+        });
+    }
 
     async function ringInApp(callId) {
         let call;
@@ -187,6 +259,7 @@
         state.notifTimer = setInterval(pollNotifications, 30000);
         if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
         maybeShowPushNudge();
+        labelPushDevice();
         if (!isTouch) $("message-input").focus();
     }
 
@@ -1544,6 +1617,8 @@
         $("whatsapp-alerts").checked = Boolean(s.whatsapp_alerts);
         $("quiet-start").value = s.quiet_start || "";
         $("nag-on").checked = s.nag_until_done !== false;
+        $("call-ring-on").value = s.call_ring_on || "phone";
+        setupRingtoneSettings();
         $("nag-minutes").value = String(s.nag_minutes || 60);
         $("nag-urgent").value = String(s.nag_urgent_minutes || 30);
         $("quiet-end").value = s.quiet_end || "";
@@ -1592,6 +1667,7 @@
                     turn_pause: $("turn-pause").value,
                     voice_interrupt: $("voice-interrupt").checked,
                     nag_until_done: $("nag-on").checked,
+                    call_ring_on: $("call-ring-on").value,
                     nag_minutes: Number($("nag-minutes").value),
                     nag_urgent_minutes: Number($("nag-urgent").value),
                     live_look: $("live-look").value,
@@ -1625,7 +1701,12 @@
         if (!(await saveSettings(true))) return;
         try {
             const r = await api("/api/contact/test", { method: "POST", body: { channel } });
-            if (r.app_call) { closeSettings(); ringInApp(r.app_call); return; }
+            if (r.app_call) {
+                if (ringsHere()) { closeSettings(); ringInApp(r.app_call); return; }
+                const reached = !/no phone could ring/i.test(r.message);
+                toast(reached ? "Ringing your phone" : "Your phone can't ring yet", reached ? "Calls only ring on your phone (change it below)." : r.message, reached ? "" : "error");
+                return;
+            }
             toast(channel === "call" ? "Calling you" : "Message sent", r.message);
         } catch (e) {
             toast(channel === "call" ? "Call didn't go through" : "WhatsApp didn't send", e.message, "error");
@@ -1780,7 +1861,7 @@
                 const { public_key } = await api("/api/push/key");
                 const sub = (await reg.pushManager.getSubscription())
                     || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(public_key) }));
-                await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+                await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON(), device: isMobileDevice() ? "mobile" : "desktop" } });
                 toast("Notifications on", "You'll get alerts on this device even when Zola is closed.");
             }
         } catch (e) {
@@ -1789,6 +1870,15 @@
             btn.disabled = false;
             refreshPushStatus();
         }
+    }
+
+    // Tell the server whether this device is a phone, so calls can ring only on phones.
+    async function labelPushDevice() {
+        try {
+            if (!pushSupported() || Notification.permission !== "granted") return;
+            const sub = await (await swRegistration()).pushManager.getSubscription();
+            if (sub) await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON(), device: isMobileDevice() ? "mobile" : "desktop" } });
+        } catch { /* not important */ }
     }
 
     function maybeShowPushNudge() {
