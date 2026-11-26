@@ -231,7 +231,11 @@ Zola keeps reminding you until you say a thing is done (Settings > Alerts > "Kee
 
 ## Calls without a phone line (free)
 
-Without Twilio, "calls" come through the Zola app: a ringing "Zola is calling" notification (and a ringing screen if Zola is open). Tap Answer and Zola speaks in live voice and listens, just like a phone call. Settings > Calls > Test call tries it. Phone calls through Twilio still work the same when it's set up. Note: a Twilio free trial can only call verified numbers in your own country, which usually rules out Nigerian numbers from a trial.
+Without Twilio, "calls" come through the Zola app: a ringing "Zola is calling" notification (and a ringing screen if Zola is open). Tap Answer and Zola speaks in live voice and listens, just like a phone call. Settings > Calls > Test call tries it. Phone calls through Twilio still work the same when it's set up.
+
+By default these calls ring only on your phone (Settings > Calls > "Calls through the app ring on": My phone only / All my devices). Each device says whether it's a phone when notifications are turned on for it; open Zola once on each device after updating so older devices get labelled. If no phone has notifications on, Zola says so instead of ringing your computer.
+
+Ringtone: while Zola is open, calls play the ringtone chosen on that device (Classic, Marimba, Soft chime, Pulse, or your own short sound file, kept on that device). When Zola is closed, the phone shows the call as a notification that vibrates like a ringing phone and stays until you answer; its sound is the phone's notification sound for Zola (a website can't pick a separate sound for some notifications). For a truly separate call ringtone, use a real phone line (Twilio) and give its number its own ringtone in your contacts. Note: a Twilio free trial can only call verified numbers in your own country, which usually rules out Nigerian numbers from a trial.
 
 ## Database connection drops
 

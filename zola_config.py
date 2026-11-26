@@ -103,6 +103,7 @@ DEFAULT_SETTINGS = {
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
     "voice_words": "",
     "voice_interrupt": True,
+    "call_ring_on": "phone",  # calls through the app ring on: phone (mobile devices only) / all
     "nag_until_done": True,  # keep reminding about to-dos until the user says they're done
     "nag_minutes": 60,  # how often, for normal to-dos
     "nag_urgent_minutes": 30,  # how often, for urgent ones  # live voice: talk over Zola to interrupt her

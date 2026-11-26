@@ -540,6 +540,8 @@ def api_settings(email):
             if fid and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", fid):
                 return jsonify(status="error", message="That doesn't look like a Simli face ID (copy it from app.simli.com)."), 400
             changes["face_id"] = fid
+        if data.get("call_ring_on") in ("phone", "all"):
+            changes["call_ring_on"] = data["call_ring_on"]
         if isinstance(data.get("nag_until_done"), bool):
             changes["nag_until_done"] = data["nag_until_done"]
         if data.get("nag_minutes") in (30, 60, 120, 180):
@@ -576,8 +578,9 @@ def api_contact_test(email):
         msg = zola_whatsapp.send(email, "Test", "WhatsApp alerts from Zola are working.")
     else:
         return jsonify(status="error", message="channel must be call or whatsapp"), 400
-    ok = msg in ("Calling now.", "Sent on WhatsApp.", "Calling through the Zola app.")
-    call_id = store.get(f"lastappcall:{email}", "") if msg == "Calling through the Zola app." else ""
+    in_app = msg.startswith("Calling through the Zola app")
+    ok = msg in ("Calling now.", "Sent on WhatsApp.") or in_app
+    call_id = store.get(f"lastappcall:{email}", "") if in_app else ""
     return jsonify(status="success" if ok else "error", message=msg, app_call=call_id)
 
 
@@ -1069,7 +1072,9 @@ def api_push_key(email):
 @api
 def api_push_subscribe(email):
     try:
-        count = zola_push.subscribe(email, (request.get_json(silent=True) or {}).get("subscription") or {})
+        data = request.get_json(silent=True) or {}
+        kind = zola_push.device_kind(str(data.get("device") or ""), request.headers.get("User-Agent", ""))
+        count = zola_push.subscribe(email, data.get("subscription") or {}, kind)
     except ValueError as e:
         return jsonify(status="error", message=str(e)), 400
     return jsonify(status="success", devices=count)

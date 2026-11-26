@@ -5,6 +5,7 @@ to configure. Set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY to use your own instead.
 """
 import base64
 import json
+import re
 
 import zola_config as cfg
 from zola_storage import get_user, store, update_user
@@ -38,12 +39,22 @@ def vapid_keys() -> dict:
     return store.update("meta:vapid", {}, _ensure)
 
 
-def subscribe(email: str, subscription: dict) -> int:
+_MOBILE_UA = re.compile(r"Android|iPhone|iPad|iPod|Mobile|Mobi", re.I)
+
+
+def device_kind(said: str = "", user_agent: str = "") -> str:
+    """'mobile' or 'desktop': what the browser says about itself, else a guess from its user agent."""
+    if said in ("mobile", "desktop"):
+        return said
+    return "mobile" if _MOBILE_UA.search(user_agent or "") else "desktop"
+
+
+def subscribe(email: str, subscription: dict, device: str = "") -> int:
     endpoint = str(subscription.get("endpoint") or "")
     keys = subscription.get("keys") or {}
     if not endpoint.startswith("https://") or not keys.get("p256dh") or not keys.get("auth"):
         raise ValueError("Invalid push subscription.")
-    sub = {"endpoint": endpoint, "keys": {"p256dh": keys["p256dh"], "auth": keys["auth"]}}
+    sub = {"endpoint": endpoint, "keys": {"p256dh": keys["p256dh"], "auth": keys["auth"]}, "device": device or "desktop"}
 
     def _add(u):
         subs = [s for s in u.get("web_push", []) if s.get("endpoint") != endpoint]
@@ -60,10 +71,17 @@ def unsubscribe(email: str, endpoint: str):
     update_user(email, _rm)
 
 
+def devices(email: str) -> dict:
+    subs = (get_user(email) or {}).get("web_push") or []
+    return {"mobile": sum(1 for s in subs if s.get("device") == "mobile"), "desktop": sum(1 for s in subs if s.get("device") != "mobile")}
+
+
 def send(email: str, title: str, body: str, url: str = "/", tag: str = "", actions: list | None = None, act: dict | None = None,
-         ring: bool = False) -> int:
-    """Push to every device the user turned notifications on for. Returns how many got it."""
+         ring: bool = False, only_mobile: bool = False) -> int:
+    """Push to every device the user turned notifications on for (or only their phones). Returns how many got it."""
     subs = get_user(email).get("web_push") or []
+    if only_mobile:
+        subs = [x for x in subs if x.get("device") == "mobile"]
     if not subs:
         return 0
     try:

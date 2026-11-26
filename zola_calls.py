@@ -108,14 +108,20 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
     touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
     _seed_thread(email, chat_id, message)
+    phones_only = user_settings(email).get("call_ring_on", "phone") != "all"
+    rang = 0
     try:
         import zola_push
 
-        zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}", tag=f"call-{call_id}", ring=True)
+        rang = zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}",
+                              tag=f"call-{call_id}", ring=True, only_mobile=phones_only)
     except Exception as e:
         print(f"[Calls] app call push failed for {email}: {e}")
     add_notification(email, "Zola called", f"{reason or 'Call'}: {message[:160]}", "call", f"/?call={call_id}")
-    return "Calling through the Zola app."
+    if phones_only and not rang:
+        return ("Calling through the Zola app, but no phone could ring: open Zola on your phone and turn on "
+                "notifications (Settings > Alerts) so calls can reach it.")
+    return "Calling through the Zola app" + (" on your phone." if phones_only else ".")
 
 
 def app_call_info(email: str, call_id: str) -> dict | None:
