@@ -218,6 +218,17 @@
 </div>
 
 <!-- SETTINGS -->
+<div class="call-ring" id="call-ring" role="alertdialog" aria-labelledby="call-ring-title" hidden>
+    <div class="call-ring-card">
+        <div class="call-ring-pulse" aria-hidden="true"><svg class="ic"><use href="#i-phone"/></svg></div>
+        <h2 id="call-ring-title">Zola is calling</h2>
+        <p id="call-ring-reason">Call</p>
+        <div class="call-ring-buttons">
+            <button class="call-btn decline" id="call-decline">Decline</button>
+            <button class="call-btn answer" id="call-answer">Answer</button>
+        </div>
+    </div>
+</div>
 <div class="modal" id="settings-modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="modal-head">
@@ -252,6 +263,18 @@
                     <label class="set-label" for="alert-criteria">What counts as important to you?</label>
                     <textarea id="alert-criteria" rows="3" maxlength="1000" placeholder="e.g. clients and investors, my bank, invoices and payments, job interviews, anything from my team"></textarea>
                     <p class="set-hint">You can also just tell Zola in chat, like "always alert me when Paystack emails".</p>
+                </section>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-clock"/></svg>Keep reminding me</h3>
+                    <label class="toggle-row"><input type="checkbox" id="nag-on">
+                        <span><strong>Remind me until I say it's done</strong><small>Reminders that went off, requests from people and Google Tasks due today keep coming back until you tell Zola they're done (not during quiet hours)</small></span></label>
+                    <div class="form-grid">
+                        <div><label class="set-label" for="nag-minutes">Everyday to-dos</label>
+                            <select id="nag-minutes"><option value="30">Every 30 minutes</option><option value="60">Every hour</option><option value="120">Every 2 hours</option><option value="180">Every 3 hours</option></select></div>
+                        <div><label class="set-label" for="nag-urgent">Urgent ones</label>
+                            <select id="nag-urgent"><option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option><option value="60">Every hour</option></select></div>
+                    </div>
+                    <p class="set-hint">When someone sends you a request, Zola asks if it's important and urgent. Say "it's done" in chat, or tap Done on the notification.</p>
                 </section>
                 <section class="set-section">
                     <h3><svg class="ic"><use href="#i-bell"/></svg>Notifications on this device</h3>
