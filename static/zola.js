@@ -106,7 +106,56 @@
             history.replaceState(null, "", "/");
             openChat(openId);
         }
+        const callId = params.get("call");
+        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) {
+            history.replaceState(null, "", "/");
+            ringInApp(callId);
+        }
     }
+
+    // ---- calls through the app (no phone line needed): ring, answer, then talk in live voice
+    let ringer = null;
+    function startRingtone() {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const beep = () => {
+                [0, 0.45].forEach((at) => {
+                    const o = ctx.createOscillator(), g = ctx.createGain();
+                    o.frequency.value = 440; o.type = "sine";
+                    g.gain.setValueAtTime(0.0001, ctx.currentTime + at);
+                    g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + at + 0.05);
+                    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + at + 0.35);
+                    o.connect(g).connect(ctx.destination);
+                    o.start(ctx.currentTime + at); o.stop(ctx.currentTime + at + 0.4);
+                });
+            };
+            beep();
+            const t = setInterval(beep, 2500);
+            ringer = { stop: () => { clearInterval(t); ctx.close().catch(() => {}); } };
+        } catch { ringer = null; }
+        if (navigator.vibrate) navigator.vibrate([400, 200, 400, 1500, 400, 200, 400]);
+    }
+    function stopRingtone() { if (ringer) ringer.stop(); ringer = null; if (navigator.vibrate) navigator.vibrate(0); }
+
+    async function ringInApp(callId) {
+        let call;
+        try { call = await api(`/api/calls/app/${callId}`); } catch (e) { toast("Missed call", e.message, "error"); return; }
+        const box = $("call-ring");
+        $("call-ring-reason").textContent = call.reason || "Call";
+        box.hidden = false;
+        startRingtone(); // may stay silent until the page has been tapped (browser rule); the screen still shows the call
+        const done = () => { stopRingtone(); box.hidden = true; };
+        $("call-decline").onclick = () => { done(); openChat(call.chat_id); };
+        $("call-answer").onclick = async () => {
+            done();
+            try { await api(`/api/calls/app/${callId}`, { method: "POST" }); } catch { /* still answer */ }
+            await openChat(call.chat_id);
+            if (!state.live) toggleLive();
+            speak(call.message);
+        };
+        $("call-answer").focus();
+    }
+
 
     function showAuth(message) {
         stopEverything();
@@ -276,6 +325,7 @@
         send_email: { title: "Email ready to send", icon: "mail", button: "Send email" },
         share_file: { title: "Ready to share", icon: "folder", button: "Share" },
         calendar_invite: { title: "Invitations ready", icon: "calendar", button: "Send invites" },
+        triage_request: { title: "Is this important and urgent?", icon: "bell", button: "Yes, urgent", cancel: "Not urgent" },
     };
 
     function addActionCard(action) {
@@ -290,12 +340,12 @@
             <dl class="action-details">${rows}</dl>
             <div class="action-buttons">
                 <button class="btn-primary" data-d="confirm">${escapeHtml(meta.button)}</button>
-                <button class="btn-ghost" data-d="cancel">Cancel</button>
+                <button class="btn-ghost" data-d="cancel">${escapeHtml(meta.cancel || "Cancel")}</button>
             </div>`;
         el.querySelectorAll("[data-d]").forEach((btn) => btn.addEventListener("click", async () => {
             const decision = btn.dataset.d;
             el.querySelectorAll("button").forEach((b) => (b.disabled = true));
-            btn.textContent = decision === "confirm" ? "Working…" : "Cancelling…";
+            btn.textContent = decision === "confirm" ? "Working…" : (meta.cancel ? "Saving…" : "Cancelling…");
             try {
                 const res = await api(`/api/actions/${encodeURIComponent(action.id)}`, { method: "POST", body: { decision } });
                 setActionStatus(el, res.status, res.message);
@@ -1493,13 +1543,18 @@
         $("call-urgent").checked = Boolean(s.call_urgent);
         $("whatsapp-alerts").checked = Boolean(s.whatsapp_alerts);
         $("quiet-start").value = s.quiet_start || "";
+        $("nag-on").checked = s.nag_until_done !== false;
+        $("nag-minutes").value = String(s.nag_minutes || 60);
+        $("nag-urgent").value = String(s.nag_urgent_minutes || 30);
         $("quiet-end").value = s.quiet_end || "";
         const caps = data.capabilities || {};
-        const missing = [!caps.calls && "phone calls (Twilio)", !caps.whatsapp && "WhatsApp"].filter(Boolean);
-        $("contact-unavailable").hidden = !missing.length;
-        $("contact-unavailable").textContent = missing.length
-            ? `Not set up on the server yet: ${missing.join(" and ")}. Add the keys in Render's Environment settings (see the README), then redeploy.` : "";
-        $("call-urgent").disabled = $("test-call").disabled = !caps.calls;
+        const missing = [!caps.whatsapp && "WhatsApp"].filter(Boolean);
+        const notes = [];
+        if (!caps.calls) notes.push("No phone line (Twilio) is set up, so Zola calls you through the app for free: a ringing notification you tap to answer, then you talk in live voice.");
+        if (missing.length) notes.push(`Not set up on the server yet: ${missing.join(" and ")}. Add the keys in Render's Environment settings (see the README), then redeploy.`);
+        $("contact-unavailable").hidden = !notes.length;
+        $("contact-unavailable").textContent = notes.join(" ");
+        $("call-urgent").disabled = $("test-call").disabled = false;
         $("whatsapp-alerts").disabled = $("test-whatsapp").disabled = !caps.whatsapp;
         $("routine-form").hidden = true;
         state.booking = null;
@@ -1536,6 +1591,9 @@
                     voice_words: $("voice-words").value,
                     turn_pause: $("turn-pause").value,
                     voice_interrupt: $("voice-interrupt").checked,
+                    nag_until_done: $("nag-on").checked,
+                    nag_minutes: Number($("nag-minutes").value),
+                    nag_urgent_minutes: Number($("nag-urgent").value),
                     live_look: $("live-look").value,
                     learn_memory: $("learn-memory").checked,
                     ...(state.me?.live_face ? { face_id: $("face-id").value.trim() } : {}),
@@ -1567,6 +1625,7 @@
         if (!(await saveSettings(true))) return;
         try {
             const r = await api("/api/contact/test", { method: "POST", body: { channel } });
+            if (r.app_call) { closeSettings(); ringInApp(r.app_call); return; }
             toast(channel === "call" ? "Calling you" : "Message sent", r.message);
         } catch (e) {
             toast(channel === "call" ? "Call didn't go through" : "WhatsApp didn't send", e.message, "error");

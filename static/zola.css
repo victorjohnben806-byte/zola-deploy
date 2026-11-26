@@ -539,3 +539,18 @@ body.hud-open { overflow: hidden; }
 .bk-more > summary::-webkit-details-marker { display: none; }
 .bk-more > summary::after { content: "+"; margin-left: auto; color: var(--text-3); font-weight: 500; }
 .bk-more[open] > summary::after { content: "–"; }
+
+/* Zola calling through the app */
+.call-ring { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(6, 12, 24, 0.72); backdrop-filter: blur(6px); }
+.call-ring[hidden] { display: none; }
+.call-ring-card { width: min(340px, 88vw); padding: 32px 24px 26px; border-radius: 22px; text-align: center; background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35); }
+.call-ring-pulse { width: 76px; height: 76px; margin: 0 auto 16px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-strong); color: var(--on-accent); animation: ring-pulse 1.4s ease-out infinite; }
+.call-ring-pulse .ic { width: 32px; height: 32px; }
+.call-ring h2 { margin: 0 0 4px; font-size: 22px; }
+.call-ring p { margin: 0 0 22px; color: var(--text-2); }
+.call-ring-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.call-btn { border: 0; border-radius: 999px; padding: 13px 0; font-weight: 700; font-size: 16px; cursor: pointer; color: #fff; }
+.call-btn.answer { background: #16a34a; }
+.call-btn.decline { background: #dc2626; }
+@keyframes ring-pulse { 0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55); } 100% { box-shadow: 0 0 0 22px rgba(37, 99, 235, 0); } }
+@media (prefers-reduced-motion: reduce) { .call-ring-pulse { animation: none; } }

@@ -13,13 +13,35 @@ self.addEventListener("push", (event) => {
             badge: "/static/icons/badge-96.png",
             tag: data.tag || undefined,
             renotify: Boolean(data.tag),
-            data: { url: data.url || "/" },
+            data: { url: data.url || "/", act: data.act || null },
+            actions: Array.isArray(data.actions) ? data.actions.slice(0, 2) : [],
+            requireInteraction: Boolean(data.ring),
         })
     );
 });
 
+// Buttons on a notification (Done / Snooze, Urgent / Not urgent) work without opening Zola.
+async function runAction(act, choice) {
+    const headers = { "Content-Type": "application/json", "X-Requested-With": "zola" };
+    let res;
+    if (act.type === "todo") {
+        res = await fetch(`/api/todo/${encodeURIComponent(act.kind)}/${encodeURIComponent(act.id)}/${choice}`, { method: "POST", headers, credentials: "same-origin" });
+    } else if (act.type === "action") {
+        res = await fetch(`/api/actions/${encodeURIComponent(act.id)}`, { method: "POST", headers, credentials: "same-origin", body: JSON.stringify({ decision: choice }) });
+    } else return;
+    let msg = "Done.";
+    try { const j = await res.json(); msg = j.message || msg; } catch (e) { /* keep default */ }
+    if (!res.ok) msg = res.status === 401 ? "Open Zola and sign in, then try again." : msg;
+    await self.registration.showNotification("Zola", { body: msg, icon: "/static/icons/icon-192.png", badge: "/static/icons/badge-96.png", tag: "zola-ack" });
+}
+
 self.addEventListener("notificationclick", (event) => {
     event.notification.close();
+    const act = event.notification.data && event.notification.data.act;
+    if (event.action && act) {
+        event.waitUntil(runAction(act, event.action).catch(() => {}));
+        return;
+    }
     const url = (event.notification.data && event.notification.data.url) || "/";
     event.waitUntil((async () => {
         const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
