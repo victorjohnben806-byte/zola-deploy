@@ -35,14 +35,47 @@ How to work:
   requests from people (people_requests), Google Contacts (find_contact) and recent emails (search_emails).
   If the job is for someone who sent a request, use their details from it.
 - If something blocks you, do everything else and say exactly what's left and why.
+- Keep {first} posted: after each milestone (e.g. files moved, files read, doc written) call post_progress with one short line.
+- Do quick, simple parts first (e.g. moving files), then the slow ones (reading and writing). Use file ids from search results
+  rather than names - it's faster and exact.
+- If {first} asked to be called when it's ready, your last step is call_my_phone with a one-sentence summary.
 
 Your final message is posted to {first} as the result. Make it short and useful: what you did, links to what you
 made, what needs {first}'s action, and anything you weren't sure about.""",
 }
 
 
+class JobCancelled(Exception):
+    """The user asked to stop this background job."""
+
+
 def _key(email: str) -> str:
     return f"jobs:{email}"
+
+
+def cancel(email: str, job_id: str = "") -> list[dict]:
+    """Stop running jobs (one by id, or all). The worker stops before its next step."""
+    stopped = []
+
+    def _upd(xs):
+        for j in xs:
+            if j["status"] == "running" and (not job_id or j["id"] == job_id):
+                j["status"] = "cancelled"
+                j["finished"] = time.time()
+                j["result"] = "Cancelled at your request."
+                stopped.append(dict(j))
+    store.update(_key(email), [], _upd)
+    for j in stopped:
+        store.set(f"jobstop:{j['id']}", True)
+    return stopped
+
+
+def cancelled(job_id: str) -> bool:
+    return bool(job_id and store.get(f"jobstop:{job_id}"))
+
+
+def progress(email: str, job_id: str, **fields):
+    _set(email, job_id, **fields)
 
 
 def jobs(email: str) -> list[dict]:
@@ -81,14 +114,20 @@ def _run(email: str, job: dict, context: str, channel: str):
         user = za.get_user(email) or {}
         services = za.GoogleServices(za.get_credentials(email))
         ctx = za.RequestContext(email, job["chat_id"], channel)
+        ctx.job_id = job["id"]
         task = job["task"] + (f"\n\nWhat was said in the chat just before (for context):\n{context}" if context else "")
         report = za.run_specialist(email, ctx, services, user, WORKER, task, steps=JOB_STEPS, tool_calls=JOB_TOOL_CALLS)
+        if cancelled(job["id"]):
+            print(f"[Jobs] job {job['id']} for {email} was cancelled")
+            return
         result = report.split("\n", 1)[1] if report.startswith("[") and "\n" in report else report
         status = "failed" if result.startswith("NOT DONE") else "done"
         waiting = [a for a in ctx.new_actions if a.get("status") == "pending"]
         if waiting:
             result += f"\n\n({len(waiting)} item{'s' if len(waiting) != 1 else ''} below need{'s' if len(waiting) == 1 else ''} your Confirm.)"
     except Exception as e:
+        if cancelled(job["id"]):
+            return
         print(f"[Jobs] job {job['id']} failed for {email}: {e!r}")
         result = f"I couldn't finish that job: {za.explain_error(e)}"
     _set(email, job["id"], status=status, finished=time.time(), result=result[:4000])
@@ -113,5 +152,8 @@ def overview(email: str) -> str:
     for j in reversed(items):
         mins = int(((j["finished"] or time.time()) - j["started"]) // 60)
         state = j["status"] if j["status"] != "running" or j in running(email) else "stopped (server restarted)"
-        lines.append(f"- [{j['id']}] {state}, {mins} min: {j['task'][:120]}" + (f"\n  Result: {j['result'][:300]}" if j["result"] else ""))
+        now_doing = f" - {j.get('steps', 0)} steps so far, last: {j.get('last_step', '')}" if j["status"] == "running" else ""
+        lines.append(f"- [{j['id']}] {state}, {mins} min{now_doing}: {j['task'][:120]}"
+                     + (f"\n  Latest update: {j['update']}" if j.get("update") and j["status"] == "running" else "")
+                     + (f"\n  Result: {j['result'][:300]}" if j["result"] else ""))
     return "\n".join(lines)

@@ -245,6 +245,10 @@ Supabase sometimes closes a quiet database connection ("SSL error: unexpected eo
 
 One chat reply can take about 15 tool steps. Bigger requests ("go through all the BONDE documents, write a two-page summary, and put everything BONDE in one folder") are handed to a background worker with a much larger budget (about 70 tool uses). Zola says it's on it, the worker finishes on its own, posts the result in the same chat and sends a notification. Emails or sharing it prepares still wait for your Confirm. If a normal reply runs out of steps, Zola now passes the rest to a background job automatically instead of saying "Sorry, need more steps". Ask "what are you working on?" to see jobs. At most 2 run at once; a server restart stops a running job.
 
+You can stop a job ("cancel the background work"): it stops before its next step, and whatever it already did stays done. "Cancel that and start afresh" stops the old job and starts the new one. While a job runs, it posts short progress updates in the chat (e.g. "Moved 7 files into Bonde"), and "how far are you?" shows its latest step. If you asked to be called when it's ready, it calls you as its last step.
+
+Moving files in Drive only changes which folder they're in, so their size doesn't matter. What takes time in a job is reading the files and writing; Zola reads up to 4 files at once and reads big PDFs only as far as it needs.
+
 Drive tools for this: `search_drive` (up to 100 results, by name or content), `read_drive_files` (several files in one step), `move_drive_files` (into a folder, created if needed; files only shared with you are listed, not moved) and `undo_drive_move`. Zola never deletes files.
 
 ## Live voice speed
