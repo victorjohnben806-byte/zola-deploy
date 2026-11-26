@@ -220,6 +220,12 @@ Ask Zola "what have people asked me to do?", or "I've sent Ada the deck, mark it
 
 Zola picks the best speech recognition you've set up: **ElevenLabs Scribe** first (uses your existing `ELEVENLABS_API_KEY`; very good with accents), then **Deepgram**, then the browser's own. Set `STT_PROVIDER` to `elevenlabs`, `deepgram` or `browser` to choose. Both cloud services get a list of words to listen out for: your name, people, companies and places Zola knows about you, your apps, and anything you add in Settings > Voice > "Names and words Zola should listen for". If ElevenLabs refuses (for example the key doesn't have the Speech to Text permission), Zola switches to Deepgram on its own; /setup-check shows a "Voice input" row.
 
+## Big jobs (background work)
+
+One chat reply can take about 15 tool steps. Bigger requests ("go through all the BONDE documents, write a two-page summary, and put everything BONDE in one folder") are handed to a background worker with a much larger budget (about 70 tool uses). Zola says it's on it, the worker finishes on its own, posts the result in the same chat and sends a notification. Emails or sharing it prepares still wait for your Confirm. If a normal reply runs out of steps, Zola now passes the rest to a background job automatically instead of saying "Sorry, need more steps". Ask "what are you working on?" to see jobs. At most 2 run at once; a server restart stops a running job.
+
+Drive tools for this: `search_drive` (up to 100 results, by name or content), `read_drive_files` (several files in one step), `move_drive_files` (into a folder, created if needed; files only shared with you are listed, not moved) and `undo_drive_move`. Zola never deletes files.
+
 ## Live voice speed
 
 Live voice is built to feel like a conversation:

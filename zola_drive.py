@@ -65,6 +65,31 @@ def find(services, ref: str) -> dict:
     return meta
 
 
+FOLDER = "application/vnd.google-apps.folder"
+
+
+def find_folder(services, ref: str) -> dict | None:
+    """A folder from its link, ID or exact name (newest if several). None if there isn't one."""
+    ref = (ref or "").strip().strip("'\"")
+    if not ref:
+        return None
+    m = re.search(r"/folders/([A-Za-z0-9_-]{20,})", ref) or _URL_ID.search(ref)
+    fid = next((g for g in m.groups() if g), "") if m else (ref if _ID.match(ref) else "")
+    if fid:
+        try:
+            meta = services.drive.files().get(fileId=fid, fields="id, name, mimeType, webViewLink", **ALL).execute()
+            if meta.get("mimeType") == FOLDER:
+                return meta
+        except Exception:
+            pass
+    safe = ref.replace("\\", "\\\\").replace("'", "\\'")
+    res = services.drive.files().list(q=f"name = '{safe}' and mimeType = '{FOLDER}' and trashed = false", orderBy="modifiedTime desc",
+                                      pageSize=1, fields="files(id, name, webViewLink)", includeItemsFromAllDrives=True,
+                                      corpora="allDrives", **ALL).execute()
+    files = res.get("files", [])
+    return files[0] if files else None
+
+
 def _download(services, fid: str) -> bytes:
     from googleapiclient.http import MediaIoBaseDownload
 

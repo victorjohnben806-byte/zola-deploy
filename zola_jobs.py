@@ -1,0 +1,114 @@
+"""Background jobs: big, many-step requests Zola finishes on its own and reports back on.
+
+"Go through all the BONDE documents, write a two-page summary and put everything BONDE in one folder"
+takes dozens of steps (search, read many files, write, create a folder, move files). Instead of
+running out of steps mid-chat, Zola hands the job to a worker that runs in the background with a much
+bigger step budget, then posts the result in the same chat and sends a notification. Anything that
+needs the user's OK (sending an email, sharing a file) still waits for their Confirm in that chat.
+"""
+import threading
+import time
+import uuid
+
+from zola_storage import store
+
+MAX_RUNNING = 2
+JOB_STEPS = 240        # graph steps (about 3 per tool round)
+JOB_TOOL_CALLS = 70    # tool uses before it's told to wrap up
+WORKER = {
+    "name": "worker",
+    "title": "Background job",
+    "effort": "medium",
+    "tools": ["*"],
+    "instructions": """You are Zola's background worker, doing a bigger job for {first} that takes many steps.
+Work through it fully and carefully on your own, then report back.
+
+How to work:
+- First get the lay of the land (e.g. search_drive with a high max_results), then do the work, then check it.
+- Read several files at once with read_drive_files. Skim first; read in full only what matters.
+- For documents: write real content in clear sections with headings. "Two pages" is about 900-1,100 words.
+- To organise Drive, use move_drive_files with the whole list at once. Only move files that are clearly about the topic;
+  list anything you weren't sure about instead of moving it. Never delete anything.
+- Anything that goes to other people (emails, sharing) only gets prepared: it waits for {first}'s Confirm. Never say it was sent.
+- If part of the job was already done earlier in the chat (e.g. a folder exists), build on it instead of redoing it.
+- If something blocks you, do everything else and say exactly what's left and why.
+
+Your final message is posted to {first} as the result. Make it short and useful: what you did, links to what you
+made, what needs {first}'s action, and anything you weren't sure about.""",
+}
+
+
+def _key(email: str) -> str:
+    return f"jobs:{email}"
+
+
+def jobs(email: str) -> list[dict]:
+    return store.get(_key(email), []) or []
+
+
+def running(email: str) -> list[dict]:
+    # a job that's been "running" for 2 hours died with the server (e.g. a restart): don't count it
+    return [j for j in jobs(email) if j["status"] == "running" and time.time() - j["started"] < 7200]
+
+
+def _set(email: str, job_id: str, **fields):
+    def _upd(xs):
+        for j in xs:
+            if j["id"] == job_id:
+                j.update(fields)
+    store.update(_key(email), [], _upd)
+
+
+def start(email: str, chat_id: str, task: str, context: str = "", channel: str = "app") -> dict:
+    """Start a job in the background. Returns the job record. Raises RuntimeError if too many are running."""
+    if len(running(email)) >= MAX_RUNNING:
+        raise RuntimeError(f"{MAX_RUNNING} background jobs are already running. Wait for one to finish.")
+    job = {"id": uuid.uuid4().hex[:8], "chat_id": chat_id, "task": task[:3000], "status": "running",
+           "started": time.time(), "finished": 0, "result": ""}
+    store.update(_key(email), [], lambda xs: (xs.append(job), xs.__setitem__(slice(None), xs[-30:])))
+    threading.Thread(target=_run, args=(email, dict(job), context, channel), daemon=True, name=f"zola-job-{job['id']}").start()
+    return job
+
+
+def _run(email: str, job: dict, context: str, channel: str):
+    import zola_agent as za
+
+    status, result = "failed", ""
+    try:
+        user = za.get_user(email) or {}
+        services = za.GoogleServices(za.get_credentials(email))
+        ctx = za.RequestContext(email, job["chat_id"], channel)
+        task = job["task"] + (f"\n\nWhat was said in the chat just before (for context):\n{context}" if context else "")
+        report = za.run_specialist(email, ctx, services, user, WORKER, task, steps=JOB_STEPS, tool_calls=JOB_TOOL_CALLS)
+        result = report.split("\n", 1)[1] if report.startswith("[") and "\n" in report else report
+        status = "failed" if result.startswith("NOT DONE") else "done"
+        waiting = [a for a in ctx.new_actions if a.get("status") == "pending"]
+        if waiting:
+            result += f"\n\n({len(waiting)} item{'s' if len(waiting) != 1 else ''} below need{'s' if len(waiting) == 1 else ''} your Confirm.)"
+    except Exception as e:
+        print(f"[Jobs] job {job['id']} failed for {email}: {e!r}")
+        result = f"I couldn't finish that job: {za.explain_error(e)}"
+    _set(email, job["id"], status=status, finished=time.time(), result=result[:4000])
+    try:
+        za._note_in_thread(email, job["chat_id"], ("Done: " if status == "done" else "") + result)
+    except Exception as e:
+        print(f"[Jobs] couldn't post job {job['id']} result: {e!r}")
+    try:
+        from zola_engine import notify
+
+        title = "Zola finished a job" if status == "done" else "Zola couldn't finish a job"
+        notify(email, title, (job["task"][:80] + ("…" if len(job["task"]) > 80 else "")), "reminder", link=f"/?chat={job['chat_id']}")
+    except Exception as e:
+        print(f"[Jobs] notify failed: {e!r}")
+
+
+def overview(email: str) -> str:
+    items = jobs(email)[-8:]
+    if not items:
+        return "No background jobs."
+    lines = []
+    for j in reversed(items):
+        mins = int(((j["finished"] or time.time()) - j["started"]) // 60)
+        state = j["status"] if j["status"] != "running" or j in running(email) else "stopped (server restarted)"
+        lines.append(f"- [{j['id']}] {state}, {mins} min: {j['task'][:120]}" + (f"\n  Result: {j['result'][:300]}" if j["result"] else ""))
+    return "\n".join(lines)
