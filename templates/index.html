@@ -334,6 +334,24 @@
                         <span><strong>Call me for urgent emails</strong><small>Only when something needs you within the hour, like account security or someone waiting on you</small></span></label>
                     <label class="toggle-row"><input type="checkbox" id="whatsapp-alerts">
                         <span><strong>Send important alerts on WhatsApp</strong><small>Important emails and reminders</small></span></label>
+                    <label class="set-label" for="call-ring-on">Calls through the app ring on</label>
+                    <select id="call-ring-on">
+                        <option value="phone">My phone only</option>
+                        <option value="all">All my devices (phone and computer)</option>
+                    </select>
+                    <label class="set-label" for="ringtone">Ringtone on this device (while Zola is open)</label>
+                    <div class="set-row ringtone-row">
+                        <select id="ringtone">
+                            <option value="classic">Classic ring</option>
+                            <option value="marimba">Marimba</option>
+                            <option value="chime">Soft chime</option>
+                            <option value="pulse">Pulse</option>
+                            <option value="custom">My own sound…</option>
+                        </select>
+                        <button type="button" class="btn-ghost" id="ringtone-play">Play</button>
+                    </div>
+                    <input type="file" id="ringtone-file" accept="audio/*" hidden>
+                    <p class="set-hint" id="ringtone-hint">When Zola is closed, calls use your phone's notification sound for Zola, with a long ring-like vibration, and stay on screen until you answer.</p>
                     <span class="set-label">Quiet hours (no calls, except ones you asked for)</span>
                     <div class="set-row"><input type="time" id="quiet-start" aria-label="Quiet hours start"><span class="to">to</span><input type="time" id="quiet-end" aria-label="Quiet hours end"></div>
                     <div class="set-row test-row">
