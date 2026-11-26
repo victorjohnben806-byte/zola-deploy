@@ -245,6 +245,8 @@ def _friendly_error(e: Exception, email: str | None = None) -> str:
         return "Zola's AI key was rejected. Check ANTHROPIC_API_KEY (or GROQ_API_KEY) in the server settings."
     if "model" in text and ("not found" in text or "decommissioned" in text or "does not exist" in text):
         return "The AI model Zola is set to use isn't available. Check CLAUDE_MODEL / LLM_MODEL in the server settings."
+    if ("operationalerror" in text or "interfaceerror" in text) and any(w in text for w in ("ssl", "eof", "connection", "server closed")):
+        return "Zola lost its link to the database for a moment. Please send that again."
     if "overloaded" in text or "529" in text:
         return "Claude is overloaded right now. Please try again in a minute."
     if "prompt is too long" in text or "too many tokens" in text or "context length" in text or "request too large" in text:
@@ -538,6 +540,12 @@ def api_settings(email):
             if fid and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", fid):
                 return jsonify(status="error", message="That doesn't look like a Simli face ID (copy it from app.simli.com)."), 400
             changes["face_id"] = fid
+        if isinstance(data.get("nag_until_done"), bool):
+            changes["nag_until_done"] = data["nag_until_done"]
+        if data.get("nag_minutes") in (30, 60, 120, 180):
+            changes["nag_minutes"] = data["nag_minutes"]
+        if data.get("nag_urgent_minutes") in (15, 30, 60):
+            changes["nag_urgent_minutes"] = data["nag_urgent_minutes"]
         if isinstance(data.get("voice_interrupt"), bool):
             changes["voice_interrupt"] = data["voice_interrupt"]
         if data.get("turn_pause") in ("fast", "balanced", "patient"):
@@ -568,8 +576,9 @@ def api_contact_test(email):
         msg = zola_whatsapp.send(email, "Test", "WhatsApp alerts from Zola are working.")
     else:
         return jsonify(status="error", message="channel must be call or whatsapp"), 400
-    ok = msg in ("Calling now.", "Sent on WhatsApp.")
-    return jsonify(status="success" if ok else "error", message=msg)
+    ok = msg in ("Calling now.", "Sent on WhatsApp.", "Calling through the Zola app.")
+    call_id = store.get(f"lastappcall:{email}", "") if msg == "Calling through the Zola app." else ""
+    return jsonify(status="success" if ok else "error", message=msg, app_call=call_id)
 
 
 # ---------------------------------------------------------------- routines
@@ -799,6 +808,40 @@ def api_requests(email):
     return jsonify(status="success", settings=s, link=zola_requests.link(email), alias=zola_requests.alias(email),
                    slug=zola_requests.slug(email) or zola_booking._suggest_slug(email), chat_id=zola_requests.chat_id(email),
                    open=[{k: i[k] for k in ("id", "name", "title", "due", "urgent")} for i in open_items][-50:])
+
+
+@app.route("/api/calls/app/<call_id>", methods=["GET", "POST"])
+@api
+def api_app_call(email, call_id):
+    """A call through the app: what Zola says when you answer (POST marks it answered)."""
+    info = zola_calls.app_call_info(email, call_id)
+    if not info:
+        return jsonify(status="error", message="That call has ended."), 404
+    if request.method == "POST":
+        zola_calls.answered(email, call_id)
+    return jsonify(status="success", **info)
+
+
+@app.route("/api/todo/<kind>/<item_id>/<op>", methods=["POST"])
+@api
+def api_todo(email, kind, item_id, op):
+    """The Done / Snooze buttons on a reminder notification."""
+    import zola_nag
+
+    if op not in ("done", "snooze") or kind not in ("reminder", "request", "task"):
+        return jsonify(status="error", message="Unknown action."), 400
+    try:
+        services = zagent.GoogleServices(zagent.get_credentials(email))
+    except Exception:
+        services = None
+    items = [i for i in zola_nag.open_items(email, services if kind == "task" else None) if i["kind"] == kind and i["id"] == item_id]
+    if not items:
+        return jsonify(status="success", message="Already done.")
+    try:
+        msg = zola_nag.mark_done(email, items[0], services) if op == "done" else zola_nag.snooze(email, items[0], 30)
+    except Exception as e:
+        return jsonify(status="error", message=str(e)), 400
+    return jsonify(status="success", message=msg)
 
 
 @app.route("/api/requests/<rid>/done", methods=["POST"])

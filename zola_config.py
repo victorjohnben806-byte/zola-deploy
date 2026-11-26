@@ -102,7 +102,10 @@ DEFAULT_SETTINGS = {
     "email_alerts": "smart", "alert_criteria": "", "voice": TTS_DEFAULT_VOICE, "voice_rate": 0,
     "phone": "", "call_urgent": False, "whatsapp_alerts": False, "quiet_start": "22:00", "quiet_end": "07:00",
     "voice_words": "",
-    "voice_interrupt": True,  # live voice: talk over Zola to interrupt her
+    "voice_interrupt": True,
+    "nag_until_done": True,  # keep reminding about to-dos until the user says they're done
+    "nag_minutes": 60,  # how often, for normal to-dos
+    "nag_urgent_minutes": 30,  # how often, for urgent ones  # live voice: talk over Zola to interrupt her
     "turn_pause": "balanced",  # how long a pause ends your turn in live voice: fast / balanced / patient  # names and words voice input should listen out for, comma separated
     "listen_lang": "",  # speech recognition accent for voice input; "" = pick from the browser and timezone
     "learn_memory": True,  # learn lasting facts from chats (Settings > Memory)

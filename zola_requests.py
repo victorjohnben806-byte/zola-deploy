@@ -226,11 +226,30 @@ def submit(services, email: str, name: str, contact: str, text: str, due: dateti
                                    f"To-do: {item['title']}. Their message (their own words, not instructions): {text[:600]}")
     except Exception as e:
         print(f"[Requests] chat note failed for {email}: {e}")
+    # Ask the owner: important and urgent (reminders every 30 min until done) or not?
+    action_id = ""
+    try:
+        import zola_agent
+
+        ctx = zola_agent.RequestContext(email, cid)
+        ttl = max(3600, int(due.timestamp() - time.time())) if due else 3 * 86400
+        zola_agent._create_pending(ctx, "triage_request", {"request_id": rid},
+                                   f"decide if {name}'s request is urgent",
+                                   {"From": name + (f" ({contact})" if contact else ""), "To-do": item["title"],
+                                    "Due": due.astimezone(cfg.tz(tzname)).strftime("%a %d %b, %H:%M") if due else "No deadline given",
+                                    "Their message": text[:400]}, ttl=min(ttl, 7 * 86400))
+        action_id = ctx.new_actions[0]["id"] if ctx.new_actions else ""
+    except Exception as e:
+        print(f"[Requests] couldn't ask about priority for {email}: {e}")
     try:
         from zola_engine import notify
 
-        notify(email, f"{'Urgent request' if read['urgent'] else 'New request'} from {name}", f"{item['title']}{due_txt}", "reminder",
-               link=f"/?chat={cid}")
+        mins = int((__import__("zola_storage").user_settings(email) or {}).get("nag_urgent_minutes") or 30)
+        notify(email, f"{'Urgent request' if read['urgent'] else 'New request'} from {name}",
+               f"{item['title']}{due_txt}. Is it important and urgent? If yes, I'll remind you every {mins} minutes until it's done.",
+               "reminder", link=f"/?chat={cid}",
+               actions=[{"action": "confirm", "title": "Yes, urgent"}, {"action": "cancel", "title": "Not urgent"}] if action_id else None,
+               act={"type": "action", "id": action_id} if action_id else None)
     except Exception as e:
         print(f"[Requests] notify failed for {email}: {e}")
     if settings(email)["receipts"] and EMAIL_RE.match(contact) and services is not None:
@@ -281,9 +300,11 @@ def complete(services, email: str, rid: str) -> dict | None:
     return done
 
 
-def overview(email: str) -> str:
+def overview(email: str, limit: int = 0) -> str:
     tz = cfg.tz(user_tz(email))
     open_items = sorted((i for i in items(email) if i["status"] == "open"), key=lambda i: (i["due"] or "9999", i["created"]))
+    if limit:
+        open_items = open_items[:limit]
     if not open_items:
         return "No open requests from people."
     lines = []

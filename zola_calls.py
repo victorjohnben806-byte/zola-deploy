@@ -53,9 +53,10 @@ def _calls_last_day(email: str) -> int:
 
 # ---------------------------------------------------------------- placing calls
 def place_call(email: str, message: str, reason: str = "", respect_quiet: bool = True) -> str:
-    """Ring the user's phone and say `message`. Returns a short status sentence."""
+    """Ring the user's phone and say `message`. Returns a short status sentence.
+    Without Twilio, Zola "calls" through the app instead (free): see app_call."""
     if not configured():
-        return "Phone calls aren't set up on the server yet (Twilio settings are missing)."
+        return app_call(email, message, reason, respect_quiet)
     phone = user_settings(email).get("phone", "")
     if not valid_phone(phone):
         return "There's no phone number saved. Add one in Settings, under Calls."
@@ -89,6 +90,43 @@ def place_call(email: str, message: str, reason: str = "", respect_quiet: bool =
     touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
     _seed_thread(email, chat_id, message)
     return "Calling now."
+
+
+# ---------------------------------------------------------------- calls through the app (free)
+def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = True) -> str:
+    """Ring through Zola itself instead of a phone line: a notification says Zola is calling; tapping it
+    opens Zola, which speaks the message in live voice and listens, like a phone call. Costs nothing."""
+    if respect_quiet and in_quiet_hours(email):
+        return "Didn't call because it's within quiet hours."
+    if _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
+        return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
+    call_id = "a" + uuid.uuid4().hex[:20]
+    chat_id = "c" + uuid.uuid4().hex[:16]
+    store.set(f"appcall:{call_id}", {"email": email, "message": message, "reason": reason, "chat_id": chat_id,
+                                     "created_at": time.time(), "answered": False})
+    store.set(f"lastappcall:{email}", call_id)
+    store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
+    touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
+    _seed_thread(email, chat_id, message)
+    try:
+        import zola_push
+
+        zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}", tag=f"call-{call_id}", ring=True)
+    except Exception as e:
+        print(f"[Calls] app call push failed for {email}: {e}")
+    add_notification(email, "Zola called", f"{reason or 'Call'}: {message[:160]}", "call", f"/?call={call_id}")
+    return "Calling through the Zola app."
+
+
+def app_call_info(email: str, call_id: str) -> dict | None:
+    c = store.get(f"appcall:{call_id}")
+    if not c or c.get("email") != email or time.time() - c["created_at"] > 6 * 3600:
+        return None
+    return {"chat_id": c["chat_id"], "message": c["message"], "reason": c.get("reason", ""), "answered": c.get("answered", False)}
+
+
+def answered(email: str, call_id: str):
+    store.update(f"appcall:{call_id}", {}, lambda c: c.update(answered=True) if c.get("email") == email else None)
 
 
 def _seed_thread(email, chat_id, message):

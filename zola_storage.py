@@ -88,7 +88,7 @@ def _make_pool_class():
                 if conn.closed or getattr(conn, "broken", False) or now - last > self._max_idle:
                     self._discard(conn)
                     continue
-                if now - last > 45:  # quiet for a while: make sure it still works
+                if now - last > 15:  # quiet for a while: make sure it still works (Supabase drops idle links)
                     try:
                         conn.execute("SELECT 1")
                     except Exception:
@@ -125,6 +125,13 @@ def _make_pool_class():
                 self.counts["in_use"] -= 1
                 self._give_back(conn)
 
+        def flush(self):
+            """Throw away every idle connection (after one turned out to be dead, the others likely are too)."""
+            with self._lock:
+                idle, self._idle = self._idle, []
+            for conn, _ in idle:
+                self._discard(conn)
+
         def get_stats(self) -> dict:
             with self._lock:
                 idle = len(self._idle)
@@ -147,7 +154,9 @@ def pg_pool():
 
         _pg_pool = _make_pool_class()(
             DATABASE_URL,
-            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10},
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10,
+                    # keep quiet connections alive and notice dead ones quickly
+                    "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3},
             keep=int(os.getenv("ZOLA_DB_POOL_SIZE", "4")),
         )
         threading.Thread(target=_janitor, daemon=True, name="db-janitor").start()
@@ -257,6 +266,28 @@ def db_diagnose() -> list[tuple[bool, str, str]]:
     return rows
 
 
+def is_connection_drop(e: Exception) -> bool:
+    """The database link died under us (server closed it, SSL EOF, network blip) - safe to retry."""
+    name = type(e).__name__
+    text = str(e).lower()
+    return name in ("OperationalError", "InterfaceError") and any(w in text for w in (
+        "ssl", "eof", "connection", "server closed", "terminating", "consuming input failed", "broken pipe",
+        "timeout", "could not receive", "the connection is lost"))
+
+
+def retry_db(fn, *args, **kwargs):
+    """Run fn once more on a fresh connection if the database link dropped."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        if not is_connection_drop(e):
+            raise
+        print(f"[Storage] Database connection dropped ({str(e)[:120]}); retrying on a fresh one")
+        if _pg_pool is not None and hasattr(_pg_pool, "flush"):
+            _pg_pool.flush()
+        return fn(*args, **kwargs)
+
+
 class _PostgresStore:
     def __init__(self, pool):
         from psycopg.types.json import Jsonb
@@ -271,11 +302,17 @@ class _PostgresStore:
             )
 
     def get(self, key, default=None):
+        return retry_db(self._get, key, default)
+
+    def _get(self, key, default=None):
         with self.pool.connection() as conn:
             row = conn.execute("SELECT value FROM zola_kv WHERE key = %s", (key,)).fetchone()
         return row["value"] if row else copy.deepcopy(default)
 
     def set(self, key, value):
+        return retry_db(self._set, key, value)
+
+    def _set(self, key, value):
         with self.pool.connection() as conn:
             conn.execute(
                 "INSERT INTO zola_kv (key, value, updated_at) VALUES (%s, %s, now()) "
@@ -284,10 +321,16 @@ class _PostgresStore:
             )
 
     def delete(self, key):
+        return retry_db(self._delete, key)
+
+    def _delete(self, key):
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM zola_kv WHERE key = %s", (key,))
 
     def keys(self, prefix):
+        return retry_db(self._keys, prefix)
+
+    def _keys(self, prefix):
         with self.pool.connection() as conn:
             rows = conn.execute(
                 "SELECT key FROM zola_kv WHERE key LIKE %s ORDER BY key",
@@ -296,7 +339,11 @@ class _PostgresStore:
         return [r["key"] for r in rows]
 
     def update(self, key, default, fn):
-        """Atomically load -> fn(value) mutates it -> save. Returns fn's result."""
+        """Atomically load -> fn(value) mutates it -> save. Returns fn's result.
+        If the link drops, the transaction never committed, so it's safe to run again on fresh data."""
+        return retry_db(self._update, key, default, fn)
+
+    def _update(self, key, default, fn):
         with self.pool.connection() as conn:
             with conn.transaction():
                 conn.execute(

@@ -60,7 +60,8 @@ def unsubscribe(email: str, endpoint: str):
     update_user(email, _rm)
 
 
-def send(email: str, title: str, body: str, url: str = "/", tag: str = "") -> int:
+def send(email: str, title: str, body: str, url: str = "/", tag: str = "", actions: list | None = None, act: dict | None = None,
+         ring: bool = False) -> int:
     """Push to every device the user turned notifications on for. Returns how many got it."""
     subs = get_user(email).get("web_push") or []
     if not subs:
@@ -71,7 +72,8 @@ def send(email: str, title: str, body: str, url: str = "/", tag: str = "") -> in
         print("[Push] pywebpush not installed - web push disabled.")
         return 0
     keys = vapid_keys()
-    payload = json.dumps({"title": title, "body": body, "url": url or "/", "tag": tag})
+    payload = json.dumps({"title": title, "body": body, "url": url or "/", "tag": tag,
+                          **({"actions": actions[:2], "act": act} if actions and act else {}), **({"ring": True} if ring else {})})
     delivered, dead = 0, []
     for sub in subs:
         try:

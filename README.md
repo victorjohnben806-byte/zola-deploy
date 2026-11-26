@@ -220,6 +220,23 @@ Ask Zola "what have people asked me to do?", or "I've sent Ada the deck, mark it
 
 Zola picks the best speech recognition you've set up: **ElevenLabs Scribe** first (uses your existing `ELEVENLABS_API_KEY`; very good with accents), then **Deepgram**, then the browser's own. Set `STT_PROVIDER` to `elevenlabs`, `deepgram` or `browser` to choose. Both cloud services get a list of words to listen out for: your name, people, companies and places Zola knows about you, your apps, and anything you add in Settings > Voice > "Names and words Zola should listen for". If ElevenLabs refuses (for example the key doesn't have the Speech to Text permission), Zola switches to Deepgram on its own; /setup-check shows a "Voice input" row.
 
+## Reminders until it's done
+
+Zola keeps reminding you until you say a thing is done (Settings > Alerts > "Keep reminding me"):
+- **Reminders you set** go off as usual, then come back in an hourly "Still to do" nudge until you tell Zola they're done ("just remind me once" turns this off for one reminder).
+- **Google Tasks due today** (or overdue) are in the same nudge from 9am.
+- **Requests from people**: when one arrives, Zola asks "Is this important and urgent?" (buttons on the notification and a card in the Requests chat). Urgent ones get their own reminder every 30 minutes, with Done and Snooze buttons on the phone notification, until you say they're done. Not-urgent ones join the hourly nudge once they're due.
+- Say "the deck is done" (or tap Done) to stop them; "snooze it for an hour" pauses one. No nudges in quiet hours (22:00-07:00 by default). After 3 days, Zola stops reminding about something and tells you, instead of nagging forever.
+- How often is up to you: everyday to-dos every 30 min / 1 h / 2 h / 3 h; urgent ones every 15 / 30 / 60 min.
+
+## Calls without a phone line (free)
+
+Without Twilio, "calls" come through the Zola app: a ringing "Zola is calling" notification (and a ringing screen if Zola is open). Tap Answer and Zola speaks in live voice and listens, just like a phone call. Settings > Calls > Test call tries it. Phone calls through Twilio still work the same when it's set up. Note: a Twilio free trial can only call verified numbers in your own country, which usually rules out Nigerian numbers from a trial.
+
+## Database connection drops
+
+Supabase sometimes closes a quiet database connection ("SSL error: unexpected eof while reading"). Zola now keeps connections alive (TCP keepalives), checks any connection that's been idle for 15 seconds before using it, and if a link still drops mid-request it retries once on a fresh connection, both for its own saved data and for chat replies. You'd only see an error if the database is really unreachable.
+
 ## Big jobs (background work)
 
 One chat reply can take about 15 tool steps. Bigger requests ("go through all the BONDE documents, write a two-page summary, and put everything BONDE in one folder") are handed to a background worker with a much larger budget (about 70 tool uses). Zola says it's on it, the worker finishes on its own, posts the result in the same chat and sends a notification. Emails or sharing it prepares still wait for your Confirm. If a normal reply runs out of steps, Zola now passes the rest to a background job automatically instead of saying "Sorry, need more steps". Ask "what are you working on?" to see jobs. At most 2 run at once; a server restart stops a running job.

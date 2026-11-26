@@ -53,14 +53,16 @@ def push(email: str, title: str, body: str):
             print(f"[Push] {email}: {e}")
 
 
-def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsapp: bool | None = None):
-    """Deliver an alert: in the app, as push notifications, and on WhatsApp if the user turned that on."""
+def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsapp: bool | None = None,
+           actions: list | None = None, act: dict | None = None):
+    """Deliver an alert: in the app, as push notifications, and on WhatsApp if the user turned that on.
+    actions/act: buttons on the phone notification (e.g. Done / Snooze) and what they act on."""
     note = add_notification(email, title, body, kind, link)
     push(email, title, body)  # Firebase (mobile app, if one is ever built)
     try:
         import zola_push
 
-        zola_push.send(email, f"Zola · {title}", body, url=link or "/", tag=note["id"])
+        zola_push.send(email, f"Zola · {title}", body, url=link or "/", tag=note["id"], actions=actions, act=act)
     except Exception as e:
         print(f"[Push] Web push failed for {email}: {e}")
     if whatsapp is None:
@@ -270,6 +272,13 @@ def _loop():
                         pass
             except Exception as e:
                 print(f"[Engine] Expense tracking failed for {email}: {e}")
+            try:
+                import zola_nag
+                from zola_agent import GoogleServices as _GS3, get_credentials as _creds3
+
+                zola_nag.run_due(email, notify, lambda: _GS3(_creds3(email)))
+            except Exception as e:
+                print(f"[Engine] Keep-reminding failed for {email}: {e}")
             try:
                 import zola_booking
                 from zola_agent import GoogleServices as _GS, get_credentials as _creds
