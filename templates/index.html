@@ -47,6 +47,8 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h11a5 5 0 0 1 5 5v6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
@@ -118,9 +120,15 @@
             <span class="brand-title">Zola</span>
             <button class="icon-btn only-mobile" id="close-sidebar" aria-label="Close menu"><svg class="ic"><use href="#i-x"/></svg></button>
         </div>
-        <button class="new-chat-btn" id="new-chat-btn"><svg class="ic"><use href="#i-plus"/></svg>New chat</button>
-        <div class="sidebar-label">Recent</div>
-        <nav class="chat-list" id="chat-list"></nav>
+        <button class="main-chat-btn" id="main-chat-btn" aria-current="true">
+            <span class="main-chat-logo"><svg><use href="#zola-logo"/></svg></span>
+            <span class="main-chat-text"><strong>Chat with Zola</strong><small id="main-chat-when">Everything in one conversation</small></span>
+        </button>
+        <details class="older-chats" id="older-chats">
+            <summary><svg class="ic chev"><use href="#i-chevron"/></svg>Older chats <span class="count" id="older-count"></span></summary>
+            <nav class="chat-list" id="chat-list"></nav>
+            <button class="new-chat-btn" id="new-chat-btn"><svg class="ic"><use href="#i-plus"/></svg>Start a separate chat</button>
+        </details>
         <div class="sidebar-footer">
             <div class="avatar-user" id="user-avatar" aria-hidden="true"></div>
             <div class="user-meta">
@@ -136,7 +144,7 @@
     <main class="chat-main" id="chat-main">
         <header class="chat-header">
             <button class="icon-btn only-mobile" id="open-sidebar" aria-label="Open menu"><svg class="ic"><use href="#i-menu"/></svg></button>
-            <div class="chat-title" id="chat-title">New chat</div>
+            <div class="chat-title" id="chat-title">Zola</div>
             <div class="header-actions">
                 <button class="live-toggle" id="live-toggle" aria-pressed="false" title="Talk hands-free: Zola listens, replies out loud, then listens again">
                     <span class="live-dot"></span><span class="live-label">Live voice</span>
@@ -199,6 +207,11 @@
         <section class="messages" id="messages" aria-live="polite" hidden></section>
 
         <footer class="composer-wrap">
+            <div class="reply-chip" id="reply-chip" hidden>
+                <svg class="ic"><use href="#i-reply"/></svg>
+                <div class="reply-text"><strong id="reply-title"></strong><span id="reply-body"></span><a id="reply-link" target="_blank" rel="noopener noreferrer" hidden>Open original</a></div>
+                <button class="chip-x" id="reply-remove" aria-label="Don't reply to this"><svg class="ic"><use href="#i-x"/></svg></button>
+            </div>
             <div class="attachment-chip" id="attachment-chip" hidden>
                 <svg class="ic"><use href="#i-clip"/></svg><span id="attachment-name"></span>
                 <button class="chip-x" id="attachment-remove" aria-label="Remove attachment"><svg class="ic"><use href="#i-x"/></svg></button>
@@ -409,7 +422,7 @@
             <div class="tab-panel" data-panel="booking" hidden>
                 <section class="set-section">
                     <h3><svg class="ic"><use href="#i-mail"/></svg>Requests from people</h3>
-                    <p class="set-help">Instead of "can you do this for me by Friday?" landing on you, people send it to Zola. Zola adds it to your Google Tasks, reminds you before the deadline, and keeps them in your "Requests from people" chat.</p>
+                    <p class="set-help">Instead of "can you do this for me by Friday?" landing on you, people send it to Zola. Zola adds it to your Google Tasks, reminds you before the deadline, and tells you about each one in your chat with Zola.</p>
                     <label class="toggle-row"><input type="checkbox" id="rq-enabled">
                         <span><strong>Turn on my request page</strong><small id="rq-status">Off</small></span></label>
                     <div class="set-row bk-link" id="rq-link-row" hidden>
