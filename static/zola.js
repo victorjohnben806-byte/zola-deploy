@@ -16,6 +16,9 @@
         notifs: [],
         shownNotifIds: new Set(),
         notifTimer: null,
+        separate: false, // true while in a separate chat (or starting one) instead of the main chat
+        replyTo: null,   // the alert or message being answered
+        loaded: null,    // what's on screen: {id, total, start}
     };
 
     // ------------------------------------------------------------ utils
@@ -40,10 +43,11 @@
         return new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
     }
 
-    function toast(title, body, kind = "info") {
-        const el = document.createElement("div");
-        el.className = "toast" + (kind === "error" ? " error" : "");
+    function toast(title, body, kind = "info", onClick = null) {
+        const el = document.createElement(onClick ? "button" : "div");
+        el.className = "toast" + (kind === "error" ? " error" : "") + (onClick ? " tappable" : "");
         el.innerHTML = `<strong>${escapeHtml(title)}</strong>${escapeHtml(body)}`;
+        if (onClick) el.addEventListener("click", () => { el.remove(); onClick(); });
         $("toasts").appendChild(el);
         setTimeout(() => el.remove(), 6000);
     }
@@ -101,16 +105,21 @@
             else toast("App not connected", appError, "error");
             openSettings("apps");
         }
-        const openId = params.get("chat");
+        openFromUrl(params);
+    }
+
+    // Links from notifications: ?alert= (answer that alert in the main chat), ?chat= (an older chat),
+    // ?call= (Zola is calling). With none of them, the main chat opens - like opening a contact.
+    async function openFromUrl(params) {
+        const openId = params.get("chat"), alertId = params.get("alert"), callId = params.get("call");
+        if (openId || alertId || callId) history.replaceState(null, "", "/");
+        if (alertId && /^n\d{6,25}$/.test(alertId)) { await openAlert(alertId); return; }
         if (openId && /^c[a-f0-9]{8,32}$/.test(openId)) {
-            history.replaceState(null, "", "/");
-            openChat(openId);
+            if (isMain(openId)) await openMain(); else await openChat(openId);
+        } else if (!state.chatId) {
+            await openMain();
         }
-        const callId = params.get("call");
-        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) {
-            history.replaceState(null, "", "/");
-            ringInApp(callId);
-        }
+        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) ringInApp(callId);
     }
 
     // ---- calls through the app (no phone line needed): ring, answer, then talk in live voice
@@ -205,6 +214,9 @@
             if (d.type === "ring" && d.url) {
                 const id = new URL(d.url, location.origin).searchParams.get("call");
                 if (id && ringsHere()) ringInApp(id);
+            } else if (d.type === "open" && d.url && state.me) {
+                // a notification was tapped while Zola was already open: go there without reloading
+                openFromUrl(new URL(d.url, location.origin).searchParams);
             }
         });
     }
@@ -264,6 +276,10 @@
     }
 
     // ------------------------------------------------------------ chats sidebar
+    // One continuous chat with Zola (like messaging a contact). Older, separate chats fold away in the menu.
+    const mainId = () => state.me?.main_chat_id || "";
+    const isMain = (id) => !!id && id === mainId();
+
     async function loadChats() {
         try {
             const data = await api("/api/chats");
@@ -273,12 +289,19 @@
     }
 
     function renderChatList() {
+        const main = state.chats.find((c) => isMain(c.id));
+        const onMain = isMain(state.chatId) || (!state.chatId && !state.separate);
+        $("main-chat-btn").setAttribute("aria-current", String(onMain));
+        $("main-chat-when").textContent = main && main.updated_at ? `Last message ${relTime(main.updated_at)}` : "Everything in one conversation";
+        const older = state.chats.filter((c) => !isMain(c.id));
+        $("older-count").textContent = older.length ? `(${older.length})` : "";
         const list = $("chat-list");
-        if (!state.chats.length) {
-            list.innerHTML = `<div class="chat-empty">Your conversations will show up here.</div>`;
+        if (!older.length) {
+            list.innerHTML = `<div class="chat-empty">Nothing here. Everything goes in your chat with Zola.</div>`;
             return;
         }
-        list.innerHTML = state.chats.map((c) => `
+        if (state.chatId && !isMain(state.chatId)) $("older-chats").open = true;
+        list.innerHTML = older.map((c) => `
             <div class="chat-item${c.id === state.chatId ? " active" : ""}" data-id="${escapeHtml(c.id)}">
                 <button class="chat-open" data-open="${escapeHtml(c.id)}">
                     <span class="t">${escapeHtml(c.title)}</span><span class="d">${relTime(c.updated_at)}</span>
@@ -292,41 +315,105 @@
         renderChatList();
     }
 
-    function newChat() {
-        if (state.busy) cancelWaiting();
-        state.chatId = null;
+    function showWelcome(title) {
         $("messages").innerHTML = "";
         $("messages").hidden = true;
         $("welcome").hidden = false;
-        $("chat-title").textContent = "New chat";
+        $("chat-title").textContent = title;
+    }
+
+    // "Start a separate chat": for the rare thing that shouldn't sit in the main conversation.
+    function newChat() {
+        if (state.busy) cancelWaiting();
+        state.chatId = null;
+        state.separate = true;
+        clearReply();
+        showWelcome("Separate chat");
         renderChatList();
         closeSidebar();
         if (!isTouch) $("message-input").focus();
     }
 
-    async function openChat(id) {
-        if (state.busy) cancelWaiting();
+    function openMain() {
+        state.separate = false;
+        return openChat(mainId());
+    }
+
+    function renderMessage(m) {
+        if (m.role === "user") addUserMessage(m.content, m.attachments || [], false, m.reply_to || null);
+        else if (m.role === "event") addEvent(m.content);
+        else addZolaMessage(m.content, { animate: false });
+    }
+
+    async function openChat(id, { quiet = false } = {}) {
+        if (!id) return;
+        if (state.busy && !quiet) cancelWaiting();
         state.chatId = id;
+        state.separate = !isMain(id);
         renderChatList();
-        closeSidebar();
+        if (!quiet) closeSidebar();
         const msgs = $("messages");
-        msgs.innerHTML = "";
-        showMessages();
-        const loading = addTyping("Loading");
+        const keepScroll = quiet && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight > 80;
+        const loading = quiet ? null : (msgs.innerHTML = "", showMessages(), addTyping("Loading"));
         try {
             const data = await api(`/api/chats/${encodeURIComponent(id)}`);
-            loading.remove();
-            $("chat-title").textContent = data.chat.title;
-            data.messages.forEach((m) => {
-                if (m.role === "user") addUserMessage(m.content, m.attachments || [], false);
-                else addZolaMessage(m.content, { animate: false });
-            });
+            if (state.chatId !== id) return;
+            loading?.remove();
+            state.loaded = { id, total: data.start + data.messages.length, start: data.start };
+            if (!data.messages.length && !(data.actions || []).length) {
+                showWelcome(data.chat.main ? "Zola" : data.chat.title);
+                return;
+            }
+            const top = msgs.scrollTop;
+            msgs.innerHTML = "";
+            showMessages();
+            $("chat-title").textContent = data.chat.main ? "Zola" : data.chat.title;
+            if (data.more) addLoadEarlier(id, data.start);
+            data.messages.forEach(renderMessage);
             (data.actions || []).forEach(addActionCard);
-            scrollDown();
+            if (keepScroll) msgs.scrollTop = top; else scrollDown();
         } catch (e) {
-            loading.remove();
-            addZolaMessage(`Couldn't open this chat: ${e.message}`, { kind: "error" });
+            loading?.remove();
+            if (!quiet) addZolaMessage(`Couldn't open this chat: ${e.message}`, { kind: "error" });
         }
+    }
+
+    function addLoadEarlier(id, before) {
+        const btn = document.createElement("button");
+        btn.className = "load-earlier";
+        btn.textContent = "Show earlier messages";
+        btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            btn.textContent = "Loading…";
+            try {
+                const data = await api(`/api/chats/${encodeURIComponent(id)}?before=${before}`);
+                const msgs = $("messages");
+                const fromBottom = msgs.scrollHeight - msgs.scrollTop;
+                const existing = [...msgs.childNodes].filter((n) => n !== btn);
+                msgs.innerHTML = "";
+                if (data.more) addLoadEarlier(id, data.start);
+                data.messages.forEach(renderMessage);
+                existing.forEach((n) => msgs.appendChild(n));
+                if (state.loaded && state.loaded.id === id) state.loaded.start = data.start;
+                msgs.scrollTop = msgs.scrollHeight - fromBottom;
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = "Couldn't load. Try again";
+            }
+        });
+        $("messages").appendChild(btn);
+    }
+
+    // New notes from Zola (a request came in, a job finished) show up in the open chat without a reload.
+    async function refreshOpenChat() {
+        const id = state.chatId || (!state.separate ? mainId() : "");
+        if (!id || state.busy || !$("app-screen").classList.contains("active")) return;
+        try {
+            const data = await api(`/api/chats/${encodeURIComponent(id)}?limit=1`);
+            if (state.busy || (state.chatId || mainId()) !== id) return;
+            const total = data.start + data.messages.length;
+            if (!state.loaded || state.loaded.id !== id || total !== state.loaded.total) openChat(id, { quiet: true });
+        } catch { /* try again next poll */ }
     }
 
     async function deleteChat(id) {
@@ -335,8 +422,50 @@
         try {
             await api(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
             state.chats = state.chats.filter((c) => c.id !== id);
-            if (state.chatId === id) newChat(); else renderChatList();
+            if (state.chatId === id) openMain(); else renderChatList();
         } catch (e) { toast("Couldn't delete", e.message, "error"); }
+    }
+
+    // ------------------------------------------------------------ replying to an alert or a message
+    function setReply(reply) {
+        state.replyTo = reply;
+        $("reply-title").textContent = reply.kind === "alert" ? `Replying to: ${reply.title}` : "Replying to Zola";
+        $("reply-body").textContent = reply.body || "";
+        const link = $("reply-link");
+        link.hidden = !reply.link;
+        if (reply.link) link.href = reply.link;
+        $("reply-chip").hidden = false;
+        const input = $("message-input");
+        input.placeholder = "Tell Zola what to do…";
+        if (!isTouch) input.focus();
+    }
+
+    function clearReply() {
+        state.replyTo = null;
+        $("reply-chip").hidden = true;
+        $("message-input").placeholder = "Ask Zola anything…";
+    }
+
+    async function replyToAlert(n) {
+        const other = n.link && n.link.match(/^\/\?chat=(c[a-f0-9]+)$/);
+        toggleNotifPanel(false);
+        state.shownNotifIds.add(n.id); // already on screen: no toast for it
+        $("toasts").innerHTML = "";     // and clear any that would cover the reply box
+        markRead([n.id]);
+        if (other && !isMain(other[1])) { await openChat(other[1]); return; } // an old separate chat
+        if (state.chatId !== mainId() || state.separate) await openMain();
+        else closeSidebar();
+        setReply({ kind: "alert", id: n.id, title: n.title, body: n.body, link: /^https:\/\//.test(n.link || "") ? n.link : "" });
+    }
+
+    async function openAlert(id) {
+        try {
+            const data = await api(`/api/notifications/${encodeURIComponent(id)}`);
+            await replyToAlert(data.notification);
+        } catch (e) {
+            await openMain();
+            toast("Alert not found", e.message, "error");
+        }
     }
 
     function openSidebar() { $("sidebar").classList.add("open"); $("backdrop").hidden = false; }
@@ -346,15 +475,24 @@
     function showMessages() { $("welcome").hidden = true; $("messages").hidden = false; }
     function scrollDown() { const m = $("messages"); m.scrollTop = m.scrollHeight; }
 
-    function addUserMessage(text, files, animate = true) {
+    function addUserMessage(text, files, animate = true, reply = null) {
         showMessages();
         const el = document.createElement("div");
         el.className = "msg user";
         if (!animate) el.style.animation = "none";
         const pills = files.length ? `<div class="bubble-files">${files.map((f) => `<span class="file-pill">📎 ${escapeHtml(f)}</span>`).join("")}</div>` : "";
-        el.innerHTML = `<div class="bubble">${escapeHtml(text)}${pills}</div>`;
+        const quote = reply ? `<span class="quote"><strong>${escapeHtml(reply.kind === "alert" ? reply.title || "Alert" : "Zola")}</strong><span>${escapeHtml(reply.body || "")}</span></span>` : "";
+        el.innerHTML = `<div class="bubble">${quote}${escapeHtml(text)}${pills}</div>`;
         $("messages").appendChild(el);
         scrollDown();
+    }
+
+    function addEvent(text) {
+        showMessages();
+        const el = document.createElement("div");
+        el.className = "msg-event";
+        el.textContent = text;
+        $("messages").appendChild(el);
     }
 
     function addZolaMessage(text, { kind = "", animate = true } = {}) {
@@ -370,7 +508,11 @@
         if (!isNote && kind !== "error") {
             const tools = document.createElement("div");
             tools.className = "msg-tools";
-            tools.innerHTML = `<button data-act="copy">${icon("copy")}Copy</button><button data-act="speak">${icon("speaker")}<span>Listen</span></button>`;
+            tools.innerHTML = `<button data-act="reply">${icon("reply")}Reply</button><button data-act="copy">${icon("copy")}Copy</button><button data-act="speak">${icon("speaker")}<span>Listen</span></button>`;
+            tools.querySelector('[data-act="reply"]').addEventListener("click", () => {
+                const plain = text.replace(/[*_#`>\[\]]/g, "").replace(/\s+/g, " ").trim();
+                setReply({ kind: "message", body: plain.length > 600 ? plain.slice(0, 600) + "…" : plain });
+            });
             tools.querySelector('[data-act="copy"]').addEventListener("click", async (ev) => {
                 try { await navigator.clipboard.writeText(text); ev.currentTarget.lastChild.textContent = "Copied"; } catch { /* ignore */ }
             });
@@ -458,10 +600,12 @@
 
         stopListening();
         markTiming("sent");
-        addUserMessage(text, attachment ? [attachment.name] : []);
+        const reply = state.replyTo;
+        addUserMessage(text, attachment ? [attachment.name] : [], true, reply);
         input.value = "";
         autosize();
         clearAttachment();
+        clearReply();
 
         const typing = addTyping();
         setBusy(true);
@@ -470,7 +614,9 @@
         state.abort = new AbortController();
         let streamed = false;
         try {
-            const body = { message: text, chat_id: state.chatId, attachment, timezone: tz(), live: state.live };
+            const body = { message: text, chat_id: state.chatId || (state.separate ? null : mainId()), new_chat: !state.chatId && state.separate,
+                attachment, timezone: tz(), live: state.live };
+            if (reply) body.reply_to = reply.kind === "alert" ? { alert: reply.id } : { quote: reply.body };
             let data;
             if (state.live && window.ReadableStream && window.TextDecoder) {
                 data = await streamChat(body, state.abort.signal);
@@ -481,8 +627,11 @@
             typing.remove();
             const firstMessage = state.chatId !== data.chat_id;
             state.chatId = data.chat_id;
+            state.separate = !isMain(data.chat_id);
             upsertChat(data.chat);
-            if (firstMessage) $("chat-title").textContent = data.chat.title;
+            if (firstMessage) $("chat-title").textContent = isMain(data.chat_id) ? "Zola" : data.chat.title;
+            if (state.loaded && state.loaded.id === data.chat_id) state.loaded.total += 2;
+            else state.loaded = { id: data.chat_id, total: 2, start: 0 };
             addZolaMessage(data.response);
             (data.actions || []).forEach(addActionCard);
             if (state.live && !streamed) speak(data.response, null, { captions: true }); // captions appear as each part is spoken
@@ -1919,24 +2068,34 @@
         badge.textContent = state.notifs.length > 9 ? "9+" : String(state.notifs.length);
         const firstLoad = state.shownNotifIds.size === 0 && !pollNotifications.ran;
         pollNotifications.ran = true;
+        let fresh = false;
         for (const n of state.notifs) {
             if (state.shownNotifIds.has(n.id)) continue;
             state.shownNotifIds.add(n.id);
+            fresh = true;
             if (firstLoad && Date.now() / 1000 - n.created_at > 120) continue; // don't replay old ones as toasts
-            toast(n.title, n.body);
+            toast(n.title, n.body, "info", () => replyToAlert(n));
         }
         if (!$("notif-panel").hidden) renderNotifPanel();
+        if (fresh && !firstLoad) refreshOpenChat();
     }
 
+    // Every alert can be answered: tapping one opens the chat with the alert quoted above the message box.
     function renderNotifPanel() {
         const list = $("notif-list");
         if (!state.notifs.length) { list.innerHTML = `<div class="notif-empty">You're all caught up.</div>`; return; }
         list.innerHTML = state.notifs.slice().reverse().map((n) => {
-            const tag = n.link ? "a" : "div";
-            const internal = n.link && /^\/\?chat=c[a-f0-9]+$/.test(n.link);
-            const href = internal ? ` href="${escapeHtml(n.link)}"` : n.link && /^https:\/\//.test(n.link) ? ` href="${escapeHtml(n.link)}" target="_blank" rel="noopener noreferrer"` : "";
-            return `<${tag} class="notif-item"${href}><strong>${escapeHtml(n.title)}</strong>${escapeHtml(n.body)}<small>${relTime(n.created_at)}</small></${tag}>`;
+            const old = n.link && /^\/\?chat=c[a-f0-9]+$/.test(n.link) && !isMain(n.link.slice(7));
+            return `<button class="notif-item" data-note="${escapeHtml(n.id)}"><strong>${escapeHtml(n.title)}</strong>${escapeHtml(n.body)}<small>${relTime(n.created_at)}</small><span class="reply-hint">${icon(old ? "chevron" : "reply")}${old ? "Open the chat" : "Reply"}</span></button>`;
         }).join("");
+    }
+
+    async function markRead(ids) {
+        state.notifs = state.notifs.filter((n) => !ids.includes(n.id));
+        const badge = $("notif-badge");
+        badge.hidden = !state.notifs.length;
+        badge.textContent = state.notifs.length > 9 ? "9+" : String(state.notifs.length);
+        try { await api("/api/notifications/read", { method: "POST", body: { ids } }); } catch { /* not important */ }
     }
 
     function toggleNotifPanel(force) {
@@ -1957,6 +2116,14 @@
     // ------------------------------------------------------------ wire up
     function wire() {
         $("new-chat-btn").addEventListener("click", newChat);
+        $("main-chat-btn").addEventListener("click", () => { if (state.busy && isMain(state.chatId)) { closeSidebar(); return; } openMain(); });
+        $("reply-remove").addEventListener("click", clearReply);
+        $("notif-list").addEventListener("click", (e) => {
+            const item = e.target.closest("[data-note]");
+            const n = item && state.notifs.find((x) => x.id === item.dataset.note);
+            if (n) replyToAlert(n);
+        });
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.me) refreshOpenChat(); });
         $("open-sidebar").addEventListener("click", openSidebar);
         $("close-sidebar").addEventListener("click", closeSidebar);
         $("backdrop").addEventListener("click", closeSidebar);
@@ -2033,7 +2200,7 @@
         });
         $("rq-email").addEventListener("change", () => { $("rq-alias-row").hidden = !$("rq-email").checked; });
         $("rq-chat").addEventListener("click", () => { closeSettings(); loadChats(); openChat(state.requests.chat_id); });
-        $("bk-requests").addEventListener("click", () => { closeSettings(); loadChats(); openChat(state.booking.chat_id); });
+        $("bk-requests").addEventListener("click", () => { closeSettings(); loadChats(); openMain(); });
         $("routine-new").addEventListener("click", () => openRoutineForm(null));
         $("rt-cancel").addEventListener("click", () => { $("routine-form").hidden = true; });
         $("routine-form").addEventListener("submit", submitRoutine);
