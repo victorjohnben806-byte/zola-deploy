@@ -62,7 +62,10 @@ def place_call(email: str, message: str, reason: str = "", respect_quiet: bool =
         return "There's no phone number saved. Add one in Settings, under Calls."
     if respect_quiet and in_quiet_hours(email):
         return "Didn't call because it's within quiet hours."
+    asked = not respect_quiet  # calls the user asked for are never dropped: they fall back to an app call
     if _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
+        if asked:
+            return app_call(email, message, reason, respect_quiet)
         return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
 
     call_id = "k" + uuid.uuid4().hex[:20]
@@ -78,12 +81,16 @@ def place_call(email: str, message: str, reason: str = "", respect_quiet: bool =
             timeout=20,
         )
     except Exception as e:
+        if asked:
+            return f"Couldn't reach Twilio ({e}), so: " + app_call(email, message, reason, respect_quiet)
         return f"Couldn't reach Twilio: {e}"
     if r.status_code >= 300:
         try:
             detail = r.json().get("message", r.text)
         except Exception:
             detail = r.text
+        if asked:
+            return f"The phone call didn't go through ({str(detail)[:120]}), so: " + app_call(email, message, reason, respect_quiet)
         return f"The call didn't go through: {str(detail)[:200]}"
 
     store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
@@ -98,8 +105,9 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     opens Zola, which speaks the message in live voice and listens, like a phone call. Costs nothing."""
     if respect_quiet and in_quiet_hours(email):
         return "Didn't call because it's within quiet hours."
-    if _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
-        return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
+    # App calls are free: the daily limit only holds back automatic ones (e.g. urgent-email calls), never calls she asked for
+    if respect_quiet and _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
+        return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} automatic calls a day was reached."
     call_id = "a" + uuid.uuid4().hex[:20]
     chat_id = main_chat_id(email)
     store.set(f"appcall:{call_id}", {"email": email, "message": message, "reason": reason, "chat_id": chat_id,

@@ -210,9 +210,15 @@ Zola works like messaging a contact: there's one continuous chat. Opening the ap
 - **Older chats** are folded away in the menu. "Start a separate chat" is there too, for the rare thing you want kept apart.
 - **Long history**: the chat opens with the newest messages; "Show earlier messages" loads more. After about 300 messages the oldest turns move to an archive (still shown when you scroll up, and Zola can search them with search_chat_history). Old saved copies of the conversation are cleared from the database after each reply, so one long chat doesn't fill up Supabase.
 
-## Calls when a background job finishes
+## "Call me when…"
 
-Say "call me when it's ready" (with the request, or later while the job is running) and Zola phones you the moment the job finishes, with a short spoken summary; the full result and links are in the chat. It works through the Zola app for free, or on your real phone line if Twilio is set up. If the job can't finish, you get a call about that too.
+Zola phones you whenever you ask, now or later. It uses your phone line if Twilio is set up, or rings through the Zola app for free:
+- **now**: "call me"
+- **at a time**: "remind me at 4 and call me"
+- **when a background job finishes**: "call me when it's ready" (also works for a job that's already running)
+- **when someone replies**: "email Victor and call me when he replies". The email card shows "When they reply: Zola calls you". After you Confirm, Zola watches for his reply. When it arrives, Zola calls you with what he said, sends the usual alert, and puts his reply in your chat. It only counts mail that arrives after you asked, and it calls once. For an email you've already sent, just say "call me when Victor replies".
+
+Calls you ask for come through even in quiet hours, aren't held back by the daily call limit (that only applies to automatic calls), and if the phone line fails (e.g. a Twilio trial number) Zola rings through the app instead. The "urgent email" call setting is separate: it's only for unexpected urgent mail.
 
 ## Requests from people
 

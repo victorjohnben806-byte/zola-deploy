@@ -822,6 +822,20 @@ def _with_attachments(services, text_part, files: list):
     return msg
 
 
+# "call me when he replies", "ring me once they respond"
+CALL_ON_REPLY_RE = re.compile(r"\b(call|ring|phone)\s+me\b[^.?!\n]{0,40}\b(repl|respond|answer|get(s)? back|write(s)? back|email)"
+                              r"|\b(repl|respond|answer|get(s)? back|write(s)? back)\w*\b[^.?!\n]{0,40}\b(call|ring|phone)\s+me\b", re.I)
+TELL_ON_REPLY_RE = re.compile(r"\b(let me know|tell me|alert me|notify me)\b[^.?!\n]{0,40}\b(repl|respond|answer|get(s)? back)", re.I)
+
+
+def add_watch(email: str, query: str, label: str, call: bool = False, once: bool = False) -> str:
+    """Watch for new mail matching a Gmail search; alert (and phone, if call) when it arrives."""
+    wid = "w" + uuid.uuid4().hex[:8]
+    w = {"id": wid, "query": query, "label": label[:120], "created_at": time.time(), "call": bool(call), "once": bool(once)}
+    store.update(f"watches:{email}", [], lambda items: items.append(w))
+    return wid
+
+
 def _run_action(email: str, action: dict) -> str:
     p = action["payload"]
     kind = action["kind"]
@@ -846,6 +860,12 @@ def _run_action(email: str, action: dict) -> str:
             body["threadId"] = p.get("thread_id")
         body["raw"] = base64.urlsafe_b64encode(msg.as_bytes()).decode()
         services.gmail.users().messages().send(userId="me", body=body).execute()
+        follow = p.get("when_they_reply")
+        if follow in ("call", "notify"):
+            people = [a for a in split_addresses(p["to"]) if "@" in a]
+            if people:
+                add_watch(email, "from:(" + " OR ".join(people) + ")", f"Reply from {p['to']}", call=follow == "call", once=True)
+                return f"Email sent to {p['to']}. Zola will {'phone' if follow == 'call' else 'alert'} you when they reply."
         return f"Email sent to {p['to']}."
     if kind == "share_file":
         perm = {"role": p["role"]}
@@ -1159,17 +1179,21 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         return "Reminder removed." if store.update(f"reminders:{email}", [], _rm) else "Reminder id not found."
 
     # ---------------- inbox watches
-    def watch_inbox(gmail_query: str, label: str) -> str:
-        """Notify the user whenever NEW emails matching a Gmail search arrive, e.g. 'from:paystack.com'
-        or 'subject:(invoice OR receipt)'. label is a short human description of the watch."""
-        wid = "w" + uuid.uuid4().hex[:8]
-        store.update(f"watches:{email}", [], lambda w: w.append({"id": wid, "query": gmail_query, "label": label, "created_at": time.time()}))
-        return f"Watching the inbox for: {label} (id {wid}). Checks run every few minutes."
+    def watch_inbox(gmail_query: str, label: str, call_me: bool = False, once: bool = False) -> str:
+        """Alert the user when NEW emails matching a Gmail search arrive, e.g. 'from:victor@x.com' or
+        'subject:(invoice OR receipt)'. label: short description ('Reply from Victor').
+        call_me=true: also PHONE the user when one arrives ("call me when he replies").
+        once=true: stop watching after the first match (right for "when X replies")."""
+        wid = add_watch(email, gmail_query, label, call=call_me, once=once)
+        how = "phone you" if call_me else "alert you"
+        return (f"Watching the inbox for: {label} (id {wid}). Zola checks every few minutes and will {how} when "
+                + ("it arrives, then stop watching." if once else "one arrives."))
 
     def list_inbox_watches() -> str:
         """List active inbox watches."""
         items = store.get(f"watches:{email}", []) or []
-        return "\n".join(f"- {w['label']} [{w['query']}] (id {w['id']})" for w in items) or "No inbox watches."
+        return "\n".join(f"- {w['label']} [{w['query']}] (id {w['id']}){' - calls you' if w.get('call') else ''}{' - once' if w.get('once') else ''}"
+                         for w in items) or "No inbox watches."
 
     def remove_inbox_watch(watch_id: str) -> str:
         """Stop an inbox watch by id."""
@@ -1570,13 +1594,20 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         return f"Draft saved in Gmail: '{subject}' to {to}."
 
     def send_email(to: str, subject: str, body: str, cc: str = "", reply_to_message_id: str = "",
-                   attach_drive_files: list[str] | None = None) -> str:
+                   attach_drive_files: list[str] | None = None, when_they_reply: str = "") -> str:
         """Send an email (plain-text body). To reply in an existing thread, pass reply_to_message_id.
         attach_drive_files: Drive file names or links to attach (e.g. ["My CV"]); Google Docs go as PDF.
-        This prepares the email; it is only sent after the user taps Confirm."""
+        when_they_reply: "call" = phone the user when the recipient replies ("call me when he replies");
+        "notify" = alert them; "" = nothing. This prepares the email; it is only sent after the user taps Confirm."""
         to_list = split_addresses(to)
         cc_list = split_addresses(cc) if cc else []
         payload = {"to": ", ".join(to_list), "cc": ", ".join(cc_list), "subject": subject, "body": body}
+        said = getattr(ctx, "user_text", "") or ""
+        follow = (when_they_reply or "").strip().lower()
+        if follow not in ("call", "notify"):
+            follow = "call" if CALL_ON_REPLY_RE.search(said) else "notify" if TELL_ON_REPLY_RE.search(said) else ""
+        if follow:
+            payload["when_they_reply"] = follow
         files = [zola_drive.find(services, f) for f in (attach_drive_files or [])[:10]]
         if files:
             payload["drive_files"] = [{"id": f["id"], "name": f.get("name", "file")} for f in files]
@@ -1597,6 +1628,8 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         details.update({"Subject": payload["subject"], "Message": body})
         if files:
             details["Attachments"] = ", ".join(f.get("name", "file") for f in files)
+        if follow:
+            details["When they reply"] = "Zola calls you" if follow == "call" else "Zola alerts you"
         return _create_pending(ctx, "send_email", payload, f"send '{payload['subject']}' to {payload['to']}", details)
 
     # ---------------- background email alerts
@@ -1886,7 +1919,9 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         call_when_done=true phones the user the moment it's finished ("call me when it's ready")."""
         import zola_jobs
 
-        call = bool(call_when_done) or bool(zola_jobs.CALL_ME_RE.search(getattr(ctx, "user_text", "") or ""))
+        said = getattr(ctx, "user_text", "") or ""
+        # "call me when it's ready" is about this job; "call me when he replies" is about an email
+        call = bool(call_when_done) or (bool(zola_jobs.CALL_ME_RE.search(said)) and not CALL_ON_REPLY_RE.search(said))
         if replace_running:
             zola_jobs.cancel(email)
         try:
@@ -2205,7 +2240,13 @@ You also work in the background, even when the app is closed: every few minutes 
 Background email alerts are currently {alert_desc}. What {first} said matters most: {s['alert_criteria'] or 'not set yet'}.
 When {first} says what kind of email matters (or doesn't), update it with set_email_alerts. For "tell me when X emails", use watch_inbox.
 For anything {first} wants done regularly ("every morning...", "each Friday..."), create a routine.
-Phone calls: {"available" if s.get("phone") else "no phone number saved yet (they can add it in Settings)"}; urgent-email calls are {"on" if s.get("call_urgent") else "off"}; WhatsApp alerts are {"on" if s.get("whatsapp_alerts") else "off"}.
+Phone calls: {"on their phone line" if s.get("phone") else "through the Zola app (no phone number saved, which is fine)"}; automatic calls for urgent emails are {"on" if s.get("call_urgent") else "off"} (that setting is only for unexpected urgent mail); WhatsApp alerts are {"on" if s.get("whatsapp_alerts") else "off"}.
+You CAN phone {first} whenever they ask for a call, now or later - never say you can't:
+  - now: call_my_phone
+  - at a time: schedule_reminder with call_me=true
+  - when a background job finishes: start_background_job with call_when_done=true (or call_me_when_job_done if it's already running)
+  - when someone replies or an email arrives: send_email with when_they_reply="call", or watch_inbox with call_me=true and once=true (e.g. from:their@address) for an email already sent
+  If they ask to be called about something none of these covers, use the closest one and say in a few words how it'll work.
 
 How to work:
 - Be the assistant {first} would hire: finish multi-step requests completely instead of stopping halfway, then report briefly. When there's an obvious next step (a reminder for the meeting you found, a reply to the email you summarised), offer it in one line - don't ask permission for what they already asked you to do.
