@@ -210,6 +210,10 @@ Zola works like messaging a contact: there's one continuous chat. Opening the ap
 - **Older chats** are folded away in the menu. "Start a separate chat" is there too, for the rare thing you want kept apart.
 - **Long history**: the chat opens with the newest messages; "Show earlier messages" loads more. After about 300 messages the oldest turns move to an archive (still shown when you scroll up, and Zola can search them with search_chat_history). Old saved copies of the conversation are cleared from the database after each reply, so one long chat doesn't fill up Supabase.
 
+## Calls when a background job finishes
+
+Say "call me when it's ready" (with the request, or later while the job is running) and Zola phones you the moment the job finishes, with a short spoken summary; the full result and links are in the chat. It works through the Zola app for free, or on your real phone line if Twilio is set up. If the job can't finish, you get a call about that too.
+
 ## Requests from people
 
 Instead of people asking you directly ("can you send me X by Friday?"), they send it to Zola, which adds it to your to-do list and reminds you. Turn it on in Settings > Requests, then share either:

@@ -6,6 +6,7 @@ running out of steps mid-chat, Zola hands the job to a worker that runs in the b
 bigger step budget, then posts the result in the same chat and sends a notification. Anything that
 needs the user's OK (sending an email, sharing a file) still waits for their Confirm in that chat.
 """
+import re
 import threading
 import time
 import uuid
@@ -38,7 +39,7 @@ How to work:
 - Keep {first} posted: after each milestone (e.g. files moved, files read, doc written) call post_progress with one short line.
 - Do quick, simple parts first (e.g. moving files), then the slow ones (reading and writing). Use file ids from search results
   rather than names - it's faster and exact.
-- If {first} asked to be called when it's ready, your last step is call_my_phone with a one-sentence summary.
+- Don't phone {first} yourself. If they asked for a call when it's ready, Zola calls them automatically the moment you finish.
 
 Your final message is posted to {first} as the result. Make it short and useful: what you did, links to what you
 made, what needs {first}'s action, and anything you weren't sure about.""",
@@ -95,12 +96,18 @@ def _set(email: str, job_id: str, **fields):
     store.update(_key(email), [], _upd)
 
 
-def start(email: str, chat_id: str, task: str, context: str = "", channel: str = "app") -> dict:
-    """Start a job in the background. Returns the job record. Raises RuntimeError if too many are running."""
+# "call me when it's ready", "once it's done, ring me" - a call asked for at the end of the job
+CALL_ME_RE = re.compile(r"\b(call|ring|phone)\s+me\b[^.?!\n]{0,40}\b(when|once|after|as soon as)\b"
+                        r"|\b(when|once|after|as soon as)\b[^.?!\n]{0,60}\b(call|ring|phone)\s+me\b", re.I)
+
+
+def start(email: str, chat_id: str, task: str, context: str = "", channel: str = "app", call_when_done: bool = False) -> dict:
+    """Start a job in the background. Returns the job record. Raises RuntimeError if too many are running.
+    call_when_done: phone the user (Twilio, or through the app) as soon as the result is in."""
     if len(running(email)) >= MAX_RUNNING:
         raise RuntimeError(f"{MAX_RUNNING} background jobs are already running. Wait for one to finish.")
     job = {"id": uuid.uuid4().hex[:8], "chat_id": chat_id, "task": task[:3000], "status": "running",
-           "started": time.time(), "finished": 0, "result": ""}
+           "started": time.time(), "finished": 0, "result": "", "call": bool(call_when_done or CALL_ME_RE.search(task))}
     store.update(_key(email), [], lambda xs: (xs.append(job), xs.__setitem__(slice(None), xs[-30:])))
     threading.Thread(target=_run, args=(email, dict(job), context, channel), daemon=True, name=f"zola-job-{job['id']}").start()
     return job
@@ -139,6 +146,8 @@ def _run(email: str, job: dict, context: str, channel: str):
         za._note_in_thread(email, job["chat_id"], ("Done: " if status == "done" else "") + result)
     except Exception as e:
         print(f"[Jobs] couldn't post job {job['id']} result: {e!r}")
+    if _wants_call(email, job["id"]):
+        _call_about(email, job, status, result)
     try:
         from zola_engine import notify
 
@@ -146,6 +155,42 @@ def _run(email: str, job: dict, context: str, channel: str):
         notify(email, title, (job["task"][:80] + ("…" if len(job["task"]) > 80 else "")), "reminder", link=f"/?chat={job['chat_id']}")
     except Exception as e:
         print(f"[Jobs] notify failed: {e!r}")
+
+
+def set_call(email: str, job_id: str = "", on: bool = True) -> list[dict]:
+    """Ask for (or cancel) a call when a running job finishes. job_id empty = every running job."""
+    ids = {j["id"] for j in running(email) if not job_id or j["id"] == job_id}
+
+    def _upd(xs):
+        for j in xs:
+            if j["id"] in ids:
+                j["call"] = on
+
+    store.update(_key(email), [], _upd)
+    return [j for j in jobs(email) if j["id"] in ids]
+
+
+def _wants_call(email: str, job_id: str) -> bool:
+    return bool(next((j for j in jobs(email) if j["id"] == job_id), {}).get("call"))
+
+
+def _call_about(email: str, job: dict, status: str, result: str):
+    """The call the user asked for: say what came back, briefly; the full result is in the chat."""
+    import zola_calls
+
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", result)        # [doc](link) -> doc
+    plain = re.sub(r"https?://\S+|[*_#`>]", "", plain)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    short = plain[:280].rsplit(" ", 1)[0] + "…" if len(plain) > 280 else plain
+    lead = "Your background job is done." if status == "done" else "I couldn't finish your background job."
+    message = f"{lead} {short} The full details and links are in our chat."
+    try:
+        out = zola_calls.place_call(email, message, reason="Job finished" if status == "done" else "Job couldn't finish",
+                                    respect_quiet=False)
+        print(f"[Jobs] call for job {job['id']}: {out}")
+        _set(email, job["id"], call_result=out)
+    except Exception as e:
+        print(f"[Jobs] call for job {job['id']} failed: {e!r}")
 
 
 def overview(email: str) -> str:
