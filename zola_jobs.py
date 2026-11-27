@@ -108,6 +108,9 @@ def start(email: str, chat_id: str, task: str, context: str = "", channel: str =
 
 def _run(email: str, job: dict, context: str, channel: str):
     import zola_agent as za
+    from zola_storage import memory_mb
+
+    print(f"[Jobs] job {job['id']} starting (memory {memory_mb()[0]} MB)")
 
     status, result = "failed", ""
     try:
@@ -130,6 +133,7 @@ def _run(email: str, job: dict, context: str, channel: str):
             return
         print(f"[Jobs] job {job['id']} failed for {email}: {e!r}")
         result = f"I couldn't finish that job: {za.explain_error(e)}"
+    print(f"[Jobs] job {job['id']} {status} (memory {memory_mb()[0]} MB, peak {memory_mb()[1]} MB)")
     _set(email, job["id"], status=status, finished=time.time(), result=result[:4000])
     try:
         za._note_in_thread(email, job["chat_id"], ("Done: " if status == "done" else "") + result)

@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape, quoteattr
 import requests
 
 import zola_config as cfg
-from zola_storage import add_notification, get_user, store, touch_chat, user_settings
+from zola_storage import add_notification, get_user, main_chat_id, store, touch_chat, user_settings
 
 E164 = re.compile(r"^\+[1-9]\d{7,14}$")
 GOODBYE = re.compile(r"\b(bye|goodbye|good bye|that'?s all|nothing( else)?|no thanks?|i'?m good|hang up|end (the )?call)\b", re.I)
@@ -66,7 +66,7 @@ def place_call(email: str, message: str, reason: str = "", respect_quiet: bool =
         return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
 
     call_id = "k" + uuid.uuid4().hex[:20]
-    chat_id = "c" + uuid.uuid4().hex[:16]
+    chat_id = main_chat_id(email)  # the call carries on the main chat
     store.set(f"call:{call_id}", {"email": email, "message": message, "reason": reason, "chat_id": chat_id,
                                   "created_at": time.time(), "turns": 0})
     try:
@@ -87,8 +87,8 @@ def place_call(email: str, message: str, reason: str = "", respect_quiet: bool =
         return f"The call didn't go through: {str(detail)[:200]}"
 
     store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
-    touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
-    _seed_thread(email, chat_id, message)
+    touch_chat(email, chat_id, "Zola")
+    _seed_thread(email, chat_id, message, reason)
     return "Calling now."
 
 
@@ -101,13 +101,13 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     if _calls_last_day(email) >= cfg.MAX_CALLS_PER_DAY:
         return f"Didn't call: the limit of {cfg.MAX_CALLS_PER_DAY} calls a day was reached."
     call_id = "a" + uuid.uuid4().hex[:20]
-    chat_id = "c" + uuid.uuid4().hex[:16]
+    chat_id = main_chat_id(email)
     store.set(f"appcall:{call_id}", {"email": email, "message": message, "reason": reason, "chat_id": chat_id,
                                      "created_at": time.time(), "answered": False})
     store.set(f"lastappcall:{email}", call_id)
     store.update(f"calls:{email}", [], lambda ts: (ts.append(time.time()), ts.__setitem__(slice(None, -50), [])))
-    touch_chat(email, chat_id, f"📞 Call · {reason or 'Zola'}")
-    _seed_thread(email, chat_id, message)
+    touch_chat(email, chat_id, "Zola")
+    _seed_thread(email, chat_id, message, reason)
     phones_only = user_settings(email).get("call_ring_on", "phone") != "all"
     rang = 0
     try:
@@ -135,14 +135,12 @@ def answered(email: str, call_id: str):
     store.update(f"appcall:{call_id}", {}, lambda c: c.update(answered=True) if c.get("email") == email else None)
 
 
-def _seed_thread(email, chat_id, message):
+def _seed_thread(email, chat_id, message, reason=""):
     """Put what Zola said on the call into the chat, so follow-up questions have context."""
     try:
         import zola_agent as za
-        from langchain_core.messages import AIMessage
 
-        agent = za.build_agent(email, za.RequestContext(email, chat_id, "phone"))
-        agent.update_state({"configurable": {"thread_id": za.thread_id(email, chat_id)}}, {"messages": [AIMessage(content=message)]})
+        za._note_in_thread(email, chat_id, f"📞 Called you{f' ({reason})' if reason else ''}: {message}")
     except Exception as e:
         print(f"[Calls] Couldn't save call context: {e}")
 
@@ -230,7 +228,7 @@ def heard(call_id: str, speech: str) -> str:
         try:
             import zola_agent as za
 
-            touch_chat(email, sess["chat_id"], f"📞 Call · {sess.get('reason') or 'Zola'}")
+            touch_chat(email, sess["chat_id"], "Zola")
             job["reply"] = za.run_chat(email, sess["chat_id"], speech, None, channel="phone")["response"]
         except Exception as e:
             print(f"[Calls] Agent failed during call: {e!r}")

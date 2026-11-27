@@ -53,6 +53,17 @@ def push(email: str, title: str, body: str):
             print(f"[Push] {email}: {e}")
 
 
+def alert_url(email: str, note: dict) -> str:
+    """Where tapping an alert goes: the main chat, with the alert quoted so the user can just answer it
+    ("go ahead and handle this"). Calls and separate chats keep their own links."""
+    from zola_storage import main_chat_id
+
+    link = note.get("link") or ""
+    if link.startswith("/?call=") or (link.startswith("/?chat=") and link != f"/?chat={main_chat_id(email)}"):
+        return link
+    return f"/?alert={note['id']}"
+
+
 def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsapp: bool | None = None,
            actions: list | None = None, act: dict | None = None):
     """Deliver an alert: in the app, as push notifications, and on WhatsApp if the user turned that on.
@@ -62,7 +73,7 @@ def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsap
     try:
         import zola_push
 
-        zola_push.send(email, f"Zola · {title}", body, url=link or "/", tag=note["id"], actions=actions, act=act)
+        zola_push.send(email, f"Zola · {title}", body, url=alert_url(email, note), tag=note["id"], actions=actions, act=act)
     except Exception as e:
         print(f"[Push] Web push failed for {email}: {e}")
     if whatsapp is None:

@@ -192,7 +192,8 @@ def run(email: str, r: dict) -> str:
     from zola_engine import notify
 
     spoken = "call" in r.get("deliver", [])
-    touch_chat(email, r["chat_id"], f"⏰ {r['title']}")
+    # The routine does its work in its own background thread (so it never holds up the main chat), and
+    # the result is posted in the main chat, where the user can answer it like any other message.
     try:
         result = za.run_chat(email, r["chat_id"], f"[Routine: {r['title']}] {r['instruction']}", None,
                              channel="routine_spoken" if spoken else "routine")["response"]
@@ -208,7 +209,15 @@ def run(email: str, r: dict) -> str:
 
     store.update(_key(email), [], _save)
     preview = re.sub(r"[*_#`>\[\]]", "", result).replace("\n", " ")[:220]
-    notify(email, f"Routine · {r['title']}", preview, "routine", f"/?chat={r['chat_id']}", whatsapp=False)
+    from zola_storage import main_chat_id
+
+    main = main_chat_id(email)
+    try:
+        touch_chat(email, main, "Zola")
+        za._note_in_thread(email, main, f"⏰ {r['title']}\n\n{result}")
+    except Exception as e:
+        print(f"[Routines] couldn't post {r['title']} in the chat for {email}: {e}")
+    notify(email, f"Routine · {r['title']}", preview, "routine", f"/?chat={main}", whatsapp=False)
     if "whatsapp" in r.get("deliver", []):
         import zola_whatsapp
 

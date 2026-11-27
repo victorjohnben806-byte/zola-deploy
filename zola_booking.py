@@ -61,7 +61,10 @@ def link(email: str) -> str:
 
 
 def chat_id(email: str) -> str:
-    return "c" + hashlib.sha1(f"bookings:{email}".encode()).hexdigest()[:16]
+    """Booking requests land in the main chat."""
+    from zola_storage import main_chat_id
+
+    return main_chat_id(email)
 
 
 def _hm(text: str) -> tuple[int, int]:

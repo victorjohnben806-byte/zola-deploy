@@ -29,8 +29,8 @@ os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 from flask import Response, send_from_directory  # noqa: E402
 
 from zola_storage import (  # noqa: E402
-    add_notification, get_token, get_user, migrate_legacy_files, save_settings, save_token, store, touch_chat, update_user,
-    user_settings,
+    MAIN_CHAT_TITLE, add_notification, get_notification, get_token, get_user, main_chat_id, migrate_legacy_files, save_settings,
+    save_token, store, touch_chat, update_user, user_settings,
 )
 import zola_agent as zagent  # noqa: E402
 import zola_booking  # noqa: E402
@@ -381,6 +381,14 @@ def setup_check():
             row(False, "Who can use the notetaker", "nobody yet: add FIREFLIES_OWNER_EMAILS with your email address")
     else:
         row(True, "Fireflies (meeting notetaker)", "not set up (optional): add FIREFLIES_API_KEY to let Zola send a notetaker into meetings")
+    from zola_storage import memory_mb
+
+    mem_now, mem_peak = memory_mb()
+    if mem_now:
+        limit = int(os.getenv("ZOLA_MEMORY_LIMIT_MB", "512"))
+        row(mem_peak < limit * 0.85, "Memory", f"{mem_now} MB in use now, highest {mem_peak} MB since the last restart, of {limit} MB"
+            + (" - close to the limit: Render restarts the service if it goes over. A bigger instance (2 GB) removes the risk."
+               if mem_peak >= limit * 0.85 else ""))
     stt = zola_stt.providers()
     if not stt:
         row(True, "Voice input", "the browser's own speech recognition (add ELEVENLABS_API_KEY or DEEPGRAM_API_KEY for much better accuracy)")
@@ -442,6 +450,7 @@ def api_me():
         live_face=zola_face.allowed(email),
         ai_model=cfg.LLM_MODEL,
         money_tracking=bool(_money_on(email)),
+        main_chat_id=main_chat_id(email),
     )
 
 
@@ -1115,17 +1124,41 @@ def api_chat(email):
 
     chat_id = str(data.get("chat_id") or "")
     if not CHAT_ID_RE.match(chat_id):
-        chat_id = "c" + uuid.uuid4().hex[:16]
+        # one continuous chat, like messaging a contact; a separate chat only when asked for
+        chat_id = "c" + uuid.uuid4().hex[:16] if data.get("new_chat") is True else main_chat_id(email)
     chat = _touch_chat(email, chat_id, text or f"📎 {attachment.get('name', 'File')}")
+    reply_to = _reply_target(email, data.get("reply_to"))
 
     channel = "live" if data.get("live") is True else "app"
     if data.get("stream") is True:
-        return _stream_chat(email, chat_id, chat, text, attachment, channel)
-    result = zagent.run_chat(email, chat_id, text, attachment, channel=channel)
-    return jsonify(status="success", chat_id=chat_id, chat=chat, response=result["response"], actions=result["actions"])
+        return _stream_chat(email, chat_id, chat, text, attachment, channel, reply_to)
+    result = zagent.run_chat(email, chat_id, text, attachment, channel=channel, reply_to=reply_to)
+    return jsonify(status="success", chat_id=chat_id, chat=chat, response=result["response"], actions=result["actions"],
+                   reply_to=reply_to)
 
 
-def _stream_chat(email, chat_id, chat, text, attachment, channel):
+def _reply_target(email, raw) -> dict | None:
+    """What the user is answering: one of their alerts (by id - looked up here, so the text can't be
+    made up) or one of Zola's messages in the chat (the quoted text)."""
+    if not isinstance(raw, dict):
+        return None
+    note_id = str(raw.get("alert") or "")
+    if note_id:
+        note = get_notification(email, note_id)
+        if not note:
+            return None
+        when = datetime.fromtimestamp(note.get("created_at") or time.time(), ZoneInfo(get_user(email).get("timezone") or cfg.DEFAULT_TIMEZONE))
+        link = note.get("link") or ""
+        return {"kind": "alert", "id": note_id, "title": note.get("title", ""), "body": note.get("body", ""),
+                "when": when.strftime("%a %d %b, %I:%M %p").replace(" 0", " "),
+                "link": link if link.startswith("https://") else ""}
+    quote = str(raw.get("quote") or "").strip()
+    if quote:
+        return {"kind": "message", "title": "Zola's message", "body": quote[:2000]}
+    return None
+
+
+def _stream_chat(email, chat_id, chat, text, attachment, channel, reply_to=None):
     """Server-sent events: 'text' pieces as Zola writes (so live voice can start speaking at the first
     sentence), then 'done' with the same fields as a normal reply, or 'error'."""
     events: queue.Queue = queue.Queue()
@@ -1135,8 +1168,8 @@ def _stream_chat(email, chat_id, chat, text, attachment, channel):
 
     def work():
         try:
-            result = zagent.run_chat(email, chat_id, text, attachment, channel=channel, on_text=on_text)
-            events.put(("done", {"status": "success", "chat_id": chat_id, "chat": chat,
+            result = zagent.run_chat(email, chat_id, text, attachment, channel=channel, on_text=on_text, reply_to=reply_to)
+            events.put(("done", {"status": "success", "chat_id": chat_id, "chat": chat, "reply_to": reply_to,
                                  "response": result["response"], "actions": result["actions"]}))
         except zagent.NeedsReauth as e:
             events.put(("error", {"code": "reauth", "message": _reauth_message(email, e)}))
@@ -1167,8 +1200,12 @@ def _stream_chat(email, chat_id, chat, text, attachment, channel):
 @app.route("/api/chats")
 @api
 def api_chats(email):
+    """The main chat first (always there, even before the first message), then older separate chats."""
+    main_id = main_chat_id(email)
     chats = sorted(_chats(email), key=lambda c: c.get("updated_at", 0), reverse=True)
-    return jsonify(status="success", chats=chats[:100])
+    main = next((c for c in chats if c["id"] == main_id), None) or {"id": main_id, "title": MAIN_CHAT_TITLE, "updated_at": 0}
+    others = [c for c in chats if c["id"] != main_id]
+    return jsonify(status="success", main={**main, "main": True}, chats=[{**main, "main": True}] + others[:100])
 
 
 @app.route("/api/chats/<chat_id>", methods=["GET", "DELETE"])
@@ -1177,6 +1214,9 @@ def api_chat_detail(email, chat_id):
     if not CHAT_ID_RE.match(chat_id):
         return jsonify(status="error", message="Unknown chat."), 404
     if request.method == "DELETE":
+        if chat_id == main_chat_id(email):
+            return jsonify(status="error", message="This is your main chat with Zola, so it can't be deleted."), 400
+
         def _rm(chats):
             chats[:] = [c for c in chats if c["id"] != chat_id]
 
@@ -1184,13 +1224,19 @@ def api_chat_detail(email, chat_id):
         zagent.delete_chat_history(email, chat_id)
         return jsonify(status="success")
     chat = next((c for c in _chats(email) if c["id"] == chat_id), None)
+    if not chat and chat_id == main_chat_id(email):
+        chat = {"id": chat_id, "title": MAIN_CHAT_TITLE, "updated_at": 0, "main": True}
     if not chat:
         return jsonify(status="error", message="Unknown chat."), 404
+    before = request.args.get("before", type=int)
+    page = zagent.chat_page(email, chat_id, before=before, limit=request.args.get("limit", default=60, type=int))
     return jsonify(
         status="success",
-        chat=chat,
-        messages=zagent.chat_history(email, chat_id),
-        actions=zagent.pending_actions_for_chat(email, chat_id),
+        chat={**chat, "main": chat_id == main_chat_id(email)},
+        messages=page["messages"],
+        start=page["start"],
+        more=page["more"],
+        actions=zagent.pending_actions_for_chat(email, chat_id) if before is None else [],
     )
 
 
@@ -1211,6 +1257,15 @@ def api_action(email, action_id):
 def api_notifications(email):
     items = store.get(f"notifs:{email}", []) or []
     return jsonify(status="success", notifications=[n for n in items if not n.get("read")][-30:])
+
+
+@app.route("/api/notifications/<note_id>", methods=["GET"])
+@api
+def api_notification(email, note_id):
+    note = get_notification(email, note_id)
+    if not note:
+        return jsonify(status="error", message="That alert is no longer here."), 404
+    return jsonify(status="success", notification=note)
 
 
 @app.route("/api/notifications/read", methods=["POST"])

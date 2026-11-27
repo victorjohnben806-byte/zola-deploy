@@ -37,6 +37,14 @@ def items(email: str) -> list[dict]:
 
 
 def chat_id(email: str) -> str:
+    """Requests now land in the main chat, like everything else."""
+    from zola_storage import main_chat_id
+
+    return main_chat_id(email)
+
+
+def legacy_chat_id(email: str) -> str:
+    """The old separate 'Requests from people' chat (still listed under older chats)."""
     return "c" + hashlib.sha1(f"asks:{email}".encode()).hexdigest()[:16]
 
 
@@ -218,7 +226,7 @@ def submit(services, email: str, name: str, contact: str, text: str, due: dateti
     due_txt = f" - due {due.astimezone(cfg.tz(tzname)).strftime('%a %d %b, %H:%M')}" if due else ""
     cid = chat_id(email)
     try:
-        touch_chat(email, cid, "Requests from people")
+        touch_chat(email, cid, "Zola")
         import zola_agent
 
         zola_agent._note_in_thread(email, cid, f"New request from {name}" + (f" ({contact})" if contact else "")

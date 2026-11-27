@@ -202,6 +202,14 @@ With Claude on, Zola uses Claude's own web search (Anthropic runs the searches, 
 
 Specialist agents now get warned when they're close to their step limit, and if they still run out they write up what they found instead of returning nothing.
 
+## One chat with Zola
+
+Zola works like messaging a contact: there's one continuous chat. Opening the app always opens it, and alerts, reminders, call notes, routine results, background-job results and requests from people all land in it.
+
+- **Reply to an alert**: tap any alert (in the bell panel, as a pop-up, or as a phone notification) and the chat opens with that alert quoted above the message box. Say "go ahead and handle this" and Zola acts on it. You can also reply to any of Zola's messages (Reply, under the message).
+- **Older chats** are folded away in the menu. "Start a separate chat" is there too, for the rare thing you want kept apart.
+- **Long history**: the chat opens with the newest messages; "Show earlier messages" loads more. After about 300 messages the oldest turns move to an archive (still shown when you scroll up, and Zola can search them with search_chat_history). Old saved copies of the conversation are cleared from the database after each reply, so one long chat doesn't fill up Supabase.
+
 ## Requests from people
 
 Instead of people asking you directly ("can you send me X by Friday?"), they send it to Zola, which adds it to your to-do list and reminds you. Turn it on in Settings > Requests, then share either:
@@ -212,7 +220,7 @@ Instead of people asking you directly ("can you send me X by Friday?"), they sen
 For each request, Zola:
 - works out a short to-do and the deadline from their words (e.g. "by Friday 5pm"). Their text is only ever treated as information, never as instructions;
 - adds it to Google Tasks (with the due date) and sets reminders: the morning before, 3 hours before, and at the deadline (or the next morning if there's no deadline);
-- notifies you now (and on WhatsApp if alerts are on), and keeps it in your "Requests from people" chat.
+- notifies you now (and on WhatsApp if alerts are on), and posts it in your chat with Zola.
 
 Ask Zola "what have people asked me to do?", or "I've sent Ada the deck, mark it done and tell her". Marking it done ticks off the Google Task, stops the reminders, and can draft a "done" email for you to confirm. Optional: email people a "got it" note (off by default). Code: `zola_requests.py`, `templates/ask.html`, `static/ask.js`.
 
@@ -225,7 +233,7 @@ Zola picks the best speech recognition you've set up: **ElevenLabs Scribe** firs
 Zola keeps reminding you until you say a thing is done (Settings > Alerts > "Keep reminding me"):
 - **Reminders you set** go off as usual, then come back in an hourly "Still to do" nudge until you tell Zola they're done ("just remind me once" turns this off for one reminder).
 - **Google Tasks due today** (or overdue) are in the same nudge from 9am.
-- **Requests from people**: when one arrives, Zola asks "Is this important and urgent?" (buttons on the notification and a card in the Requests chat). Urgent ones get their own reminder every 30 minutes, with Done and Snooze buttons on the phone notification, until you say they're done. Not-urgent ones join the hourly nudge once they're due.
+- **Requests from people**: when one arrives, Zola asks "Is this important and urgent?" (buttons on the notification and a card in your chat with Zola). Urgent ones get their own reminder every 30 minutes, with Done and Snooze buttons on the phone notification, until you say they're done. Not-urgent ones join the hourly nudge once they're due.
 - Say "the deck is done" (or tap Done) to stop them; "snooze it for an hour" pauses one. No nudges in quiet hours (22:00-07:00 by default). After 3 days, Zola stops reminding about something and tells you, instead of nagging forever.
 - How often is up to you: everyday to-dos every 30 min / 1 h / 2 h / 3 h; urgent ones every 15 / 30 / 60 min.
 
@@ -236,6 +244,14 @@ Without Twilio, "calls" come through the Zola app: a ringing "Zola is calling" n
 By default these calls ring only on your phone (Settings > Calls > "Calls through the app ring on": My phone only / All my devices). Each device says whether it's a phone when notifications are turned on for it; open Zola once on each device after updating so older devices get labelled. If no phone has notifications on, Zola says so instead of ringing your computer.
 
 Ringtone: while Zola is open, calls play the ringtone chosen on that device (Classic, Marimba, Soft chime, Pulse, or your own short sound file, kept on that device). When Zola is closed, the phone shows the call as a notification that vibrates like a ringing phone and stays until you answer; its sound is the phone's notification sound for Zola (a website can't pick a separate sound for some notifications). For a truly separate call ringtone, use a real phone line (Twilio) and give its number its own ringtone in your contacts. Note: a Twilio free trial can only call verified numbers in your own country, which usually rules out Nigerian numbers from a trial.
+
+## Memory (Render's "exceeded its memory limit" email)
+
+Render's 512 MB instances (Free and Starter) restart the service if it uses more memory than that. The heaviest thing Zola does is reading files (a background job reading many PDFs at once). To stay under the limit:
+- At most 2 files are downloaded and read at the same time (`ZOLA_HEAVY_AT_ONCE`), and only one at a time once memory passes 380 MB (`ZOLA_MEMORY_SOFT_MB`).
+- Files are downloaded to a temporary file on disk, not into memory, then deleted straight after reading; long PDFs are read only as far as needed.
+- Videos and sound files are refused before anything is downloaded.
+- /setup-check has a "Memory" row: how much Zola is using now and the highest since the last restart. If the highest keeps getting close to 512 MB, move to a 2 GB instance (Render > your service > Settings > Instance type), or set `ZOLA_MEMORY_LIMIT_MB` if you're on a different size.
 
 ## Database connection drops
 
@@ -266,7 +282,7 @@ If replies are slow only on the first message after a while, Render may have put
 Other people can't chat with Zola, but they can ask for time on your calendar through your booking page: Settings > Booking > "Turn on my booking page", then share the link (`https://<your-zola>/book/<name>`). Or tell Zola: "turn on my booking page, weekdays 10 to 4, 30-minute calls".
 
 - Visitors pick a length and a free time (worked out from your Google Calendar's free/busy; they never see what's in it), give their name and email, and say what it's about. Times show in their own time zone.
-- Each request becomes a card in your "Booking requests" chat, with a notification (and WhatsApp, if alerts are on). Confirm creates the event with a Google Meet link and emails them the invite. Cancel emails them politely, with the link to pick another time.
+- Each request becomes a card in your chat with Zola, with a notification (and WhatsApp, if alerts are on). Confirm creates the event with a Google Meet link and emails them the invite. Cancel emails them politely, with the link to pick another time.
 - A requested time is held so nobody else can ask for it. Requests you don't answer expire 15 minutes before the start, and the person is told.
 - Optional: "Book automatically" skips your Confirm.
 - Spam limits: 5 requests an hour per network, a hidden bot trap, and at most 25 requests waiting.

@@ -82,7 +82,7 @@ def _elevenlabs(text: str, rate: int) -> bytes:
 # Short phrases come up again and again ("Let me check your calendar."): keep their audio ready.
 _CACHE: "OrderedDict[tuple, bytes]" = None  # type: ignore[assignment]
 _CACHE_LOCK = None
-CACHE_MAX_CHARS, CACHE_ITEMS = 80, 300
+CACHE_MAX_CHARS, CACHE_ITEMS = 80, 120
 
 
 def _cache():

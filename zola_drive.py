@@ -4,7 +4,11 @@ Accepts what people actually give Zola: a link, an ID or words from the file nam
 shared drives and shortcuts, and reads Google Docs/Sheets/Slides, PDF, Word, Excel, PowerPoint,
 text files and images (read with the vision model).
 """
+import gc
 import io
+import os
+import tempfile
+import threading
 import re
 import zipfile
 from xml.etree import ElementTree as ET
@@ -90,15 +94,68 @@ def find_folder(services, ref: str) -> dict | None:
     return files[0] if files else None
 
 
-def _download(services, fid: str) -> bytes:
+# Reading files is the heaviest thing Zola does. On a 512 MB server, a few big PDFs at once can run it out
+# of memory (Render then restarts it). So: at most HEAVY_AT_ONCE files are downloaded and read at the same
+# time, they go to a temporary file on disk (not memory), and the memory is handed back straight after.
+HEAVY_AT_ONCE = max(1, int(os.getenv("ZOLA_HEAVY_AT_ONCE", "2")))
+_HEAVY = threading.BoundedSemaphore(HEAVY_AT_ONCE)
+_SOLO = threading.Lock()
+SOFT_LIMIT_MB = int(os.getenv("ZOLA_MEMORY_SOFT_MB", "380"))  # above this, read one file at a time
+CHUNK = 4 * 1024 * 1024
+
+
+class _Gate:
+    """Hold a reading slot; when memory is already high, also wait for any other read to finish first."""
+
+    def __enter__(self):
+        _HEAVY.acquire()
+        from zola_storage import memory_mb
+
+        now, _ = memory_mb()
+        self.solo = bool(now and now > SOFT_LIMIT_MB)
+        if self.solo:
+            gc.collect()
+            print(f"[Drive] memory at {now} MB: reading files one at a time")
+            _SOLO.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        if self.solo:
+            _SOLO.release()
+        _HEAVY.release()
+
+
+def _download_file(services, fid: str, suffix: str = "") -> str:
+    """Download a Drive file to a temporary file, a chunk at a time. Returns its path (delete it after)."""
     from googleapiclient.http import MediaIoBaseDownload
 
-    buf = io.BytesIO()
-    dl = MediaIoBaseDownload(buf, services.drive.files().get_media(fileId=fid, **ALL))
-    done = False
-    while not done:
-        _, done = dl.next_chunk()
-    return buf.getvalue()
+    fd, path = tempfile.mkstemp(prefix="zola-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            dl = MediaIoBaseDownload(fh, services.drive.files().get_media(fileId=fid, **ALL), chunksize=CHUNK)
+            done = False
+            while not done:
+                _, done = dl.next_chunk()
+        return path
+    except Exception:
+        _remove(path)
+        raise
+
+
+def _remove(path: str):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _download(services, fid: str) -> bytes:
+    path = _download_file(services, fid)
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    finally:
+        _remove(path)
 
 
 def _export(services, fid: str, mime: str) -> bytes:
@@ -115,9 +172,9 @@ def _xml_text(data: bytes, tag_suffix: str) -> list[str]:
     return [el.text or "" for el in root.iter() if el.tag.endswith(tag_suffix)]
 
 
-def xlsx_text(data: bytes, max_rows: int = 300) -> str:
-    """Every sheet of an Excel file as rows of cells (no extra libraries)."""
-    z = zipfile.ZipFile(io.BytesIO(data))
+def xlsx_text(data, max_rows: int = 300) -> str:
+    """Every sheet of an Excel file as rows of cells (no extra libraries). data: bytes or a file path."""
+    z = zipfile.ZipFile(data if isinstance(data, str) else io.BytesIO(data))
     shared = []
     if "xl/sharedStrings.xml" in z.namelist():
         root = ET.fromstring(z.read("xl/sharedStrings.xml"))
@@ -154,8 +211,8 @@ def xlsx_text(data: bytes, max_rows: int = 300) -> str:
     return "\n\n".join(out)
 
 
-def pptx_text(data: bytes) -> str:
-    z = zipfile.ZipFile(io.BytesIO(data))
+def pptx_text(data) -> str:
+    z = zipfile.ZipFile(data if isinstance(data, str) else io.BytesIO(data))
     slides = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
     slides.sort(key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
     out = []
@@ -179,30 +236,46 @@ def read(services, ref: str, describe_image=None, pdf_text=None, docx_text=None)
     if mime.startswith("application/vnd.google-apps"):
         raise DriveError(f"Zola can't read this kind of Google file ({mime.rsplit('.', 1)[-1]}).")
     size = int(meta.get("size") or 0)
+    lower = name.lower()
+    # decide before downloading anything, so nothing is fetched just to be refused
+    if mime.startswith(("video/", "audio/")) or lower.endswith((".mp4", ".mov", ".avi", ".mkv", ".webm", ".mp3", ".m4a", ".wav")):
+        raise DriveError(f"'{name}' is a {'video' if mime.startswith('video/') or lower.endswith(('.mp4', '.mov', '.avi', '.mkv', '.webm')) else 'sound'} "
+                         "file; Zola doesn't read those (it can still move, share or attach them).")
     if size > 25 * 1024 * 1024:
         raise DriveError(f"'{name}' is {size // (1024 * 1024)} MB, too big to read here.")
-    data = _download(services, fid)
-    lower = name.lower()
-    if mime == "application/pdf" or lower.endswith(".pdf"):
-        text = pdf_text(data) if pdf_text else ""
-        return meta, text or "(This PDF has no selectable text - it's probably a scan or photo. Send a screenshot of the page and Zola can read it.)"
-    if lower.endswith(".docx") or mime.endswith("wordprocessingml.document"):
-        return meta, docx_text(data)
-    if lower.endswith((".xlsx", ".xlsm")) or mime.endswith("spreadsheetml.sheet"):
-        return meta, xlsx_text(data)
-    if lower.endswith(".pptx") or mime.endswith("presentationml.presentation"):
-        return meta, pptx_text(data)
-    if mime.startswith("image/"):
-        if len(data) > 4 * 1024 * 1024:
-            raise DriveError(f"'{name}' is a large image (over 4 MB); Zola can only look at smaller ones.")
-        import base64
-
-        return meta, "Image:\n" + (describe_image(base64.b64encode(data).decode(), mime, "Read any text exactly.") if describe_image else "")
-    if mime.startswith("text/") or mime in ("application/json", "application/xml") or lower.endswith((".csv", ".md", ".txt", ".json")):
-        return meta, data.decode("utf-8", "replace")
-    if lower.endswith(".doc") or lower.endswith(".xls") or lower.endswith(".ppt"):
+    if mime.startswith("image/") and size > 4 * 1024 * 1024:
+        raise DriveError(f"'{name}' is a large image (over 4 MB); Zola can only look at smaller ones.")
+    if lower.endswith((".doc", ".xls", ".ppt")):
         raise DriveError(f"'{name}' is an old Office format. Open it in Drive and choose File > Save as Google Docs/Sheets/Slides, then ask again.")
-    raise DriveError(f"Zola can't read '{name}' ({mime}). It can still attach it to an email or share it.")
+    is_pdf = mime == "application/pdf" or lower.endswith(".pdf")
+    is_docx = lower.endswith(".docx") or mime.endswith("wordprocessingml.document")
+    is_xlsx = lower.endswith((".xlsx", ".xlsm")) or mime.endswith("spreadsheetml.sheet")
+    is_pptx = lower.endswith(".pptx") or mime.endswith("presentationml.presentation")
+    is_text = mime.startswith("text/") or mime in ("application/json", "application/xml") or lower.endswith((".csv", ".md", ".txt", ".json"))
+    if not (is_pdf or is_docx or is_xlsx or is_pptx or is_text or mime.startswith("image/")):
+        raise DriveError(f"Zola can't read '{name}' ({mime}). It can still attach it to an email or share it.")
+    with _Gate():
+        path = _download_file(services, fid)
+        try:
+            if is_pdf:
+                text = pdf_text(path) if pdf_text else ""
+                return meta, text or "(This PDF has no selectable text - it's probably a scan or photo. Send a screenshot of the page and Zola can read it.)"
+            if is_docx:
+                return meta, docx_text(path)
+            if is_xlsx:
+                return meta, xlsx_text(path)
+            if is_pptx:
+                return meta, pptx_text(path)
+            with open(path, "rb") as fh:
+                data = fh.read()
+            if mime.startswith("image/"):
+                import base64
+
+                return meta, "Image:\n" + (describe_image(base64.b64encode(data).decode(), mime, "Read any text exactly.") if describe_image else "")
+            return meta, data.decode("utf-8", "replace")
+        finally:
+            _remove(path)
+            gc.collect()  # hand the memory back now, not whenever Python gets round to it
 
 
 def file_for_email(services, ref: str) -> tuple[str, str, bytes]:

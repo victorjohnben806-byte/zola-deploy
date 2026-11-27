@@ -456,19 +456,37 @@ def save_token(email: str, token: dict):
     store.set(f"token:{email}", token)
 
 
+MAIN_CHAT_TITLE = "Zola"
+
+
+def main_chat_id(email: str) -> str:
+    """The one continuous chat with Zola - like a contact you message. Everything lands here unless
+    the user starts a separate chat on purpose. Same id every time for the same user."""
+    import hashlib
+
+    return "c" + hashlib.sha1(f"main:{email}".encode()).hexdigest()[:16]
+
+
 def touch_chat(email: str, chat_id: str, title: str) -> dict:
     """Create the chat entry if new (with this title), or bump its updated time."""
     import re
 
     now = time.time()
+    main = chat_id == main_chat_id(email)
+    if main:
+        title = MAIN_CHAT_TITLE
 
     def _upd(chats):
         for c in chats:
             if c["id"] == chat_id:
                 c["updated_at"] = now
+                if main:
+                    c["title"], c["main"] = MAIN_CHAT_TITLE, True
                 return c
         clean = re.sub(r"\s+", " ", title or "New chat").strip()
         c = {"id": chat_id, "title": (clean[:60] + "…") if len(clean) > 60 else clean, "created_at": now, "updated_at": now}
+        if main:
+            c["main"] = True
         chats.append(c)
         return c
 
@@ -492,6 +510,10 @@ def add_notification(email: str, title: str, body: str, kind: str = "info", link
 
     store.update(f"notifs:{email}", [], _add)
     return note
+
+
+def get_notification(email: str, note_id: str) -> dict | None:
+    return next((n for n in (store.get(f"notifs:{email}", []) or []) if n.get("id") == note_id), None)
 
 
 def migrate_legacy_files():
@@ -522,3 +544,14 @@ def migrate_legacy_files():
     store.set("meta:legacy_migrated", {"at": time.time(), "users": imported})
     if imported:
         print(f"[Storage] Imported {imported} user(s) from the old tokens/ folder.")
+
+
+# ---------------------------------------------------------------- memory use (Render restarts a service that runs out)
+def memory_mb() -> tuple[int, int]:
+    """(now, peak) memory this server process is using, in MB. (0, 0) where it can't be read."""
+    try:
+        with open("/proc/self/status") as fh:
+            vals = dict(line.split(":", 1) for line in fh if line.startswith(("VmRSS", "VmHWM")))
+        return int(vals["VmRSS"].split()[0]) // 1024, int(vals["VmHWM"].split()[0]) // 1024
+    except Exception:
+        return 0, 0
