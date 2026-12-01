@@ -613,3 +613,10 @@ body.hud-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { .call-ring-pulse { animation: none; } }
 .ringtone-row select { flex: 1 1 auto; min-width: 0; }
 .ringtone-row .btn-ghost { flex: 0 0 auto; }
+
+/* "Use your phone's ringtone" steps under Calls */
+details.set-help { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+details.set-help summary { cursor: pointer; font-weight: 600; color: var(--text-1, inherit); }
+details.set-help summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.set-help ol { margin: 8px 0 0; padding-left: 20px; }
+details.set-help li { margin: 4px 0; }

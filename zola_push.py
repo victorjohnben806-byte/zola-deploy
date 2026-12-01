@@ -8,7 +8,7 @@ import json
 import re
 
 import zola_config as cfg
-from zola_storage import get_user, store, update_user
+from zola_storage import get_user, store, update_user, user_settings
 
 MAX_DEVICES = 10
 
@@ -90,8 +90,12 @@ def send(email: str, title: str, body: str, url: str = "/", tag: str = "", actio
         print("[Push] pywebpush not installed - web push disabled.")
         return 0
     keys = vapid_keys()
+    # "Only calls make a sound": everything else arrives silently, so the sound the user picked for Zola
+    # on their phone (a ringtone) only plays for calls.
+    silent = not ring and (user_settings(email).get("alert_sound") == "calls_only")
     payload = json.dumps({"title": title, "body": body, "url": url or "/", "tag": tag,
-                          **({"actions": actions[:2], "act": act} if actions and act else {}), **({"ring": True} if ring else {})})
+                          **({"actions": actions[:2], "act": act} if actions and act else {}), **({"ring": True} if ring else {}),
+                          **({"silent": True} if silent else {})})
     delivered, dead = 0, []
     for sub in subs:
         try:

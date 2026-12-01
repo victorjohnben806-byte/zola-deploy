@@ -1839,6 +1839,7 @@
         $("quiet-start").value = s.quiet_start || "";
         $("nag-on").checked = s.nag_until_done !== false;
         $("call-ring-on").value = s.call_ring_on || "phone";
+        $("alert-sound").value = s.alert_sound || "on";
         setupRingtoneSettings();
         $("nag-minutes").value = String(s.nag_minutes || 60);
         $("nag-urgent").value = String(s.nag_urgent_minutes || 30);
@@ -1889,6 +1890,7 @@
                     voice_interrupt: $("voice-interrupt").checked,
                     nag_until_done: $("nag-on").checked,
                     call_ring_on: $("call-ring-on").value,
+                    alert_sound: $("alert-sound").value,
                     nag_minutes: Number($("nag-minutes").value),
                     nag_urgent_minutes: Number($("nag-urgent").value),
                     live_look: $("live-look").value,

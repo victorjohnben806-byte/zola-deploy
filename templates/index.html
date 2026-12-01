@@ -365,6 +365,22 @@
                     </div>
                     <input type="file" id="ringtone-file" accept="audio/*" hidden>
                     <p class="set-hint" id="ringtone-hint">When Zola is closed, calls use your phone's notification sound for Zola, with a long ring-like vibration, and stay on screen until you answer.</p>
+                    <label class="set-label" for="alert-sound">Sound for other alerts</label>
+                    <select id="alert-sound">
+                        <option value="on">Play a sound (same as calls)</option>
+                        <option value="calls_only">Silent, so only calls make a sound</option>
+                    </select>
+                    <details class="set-help">
+                        <summary>Use your phone's ringtone for Zola's calls (Android)</summary>
+                        <ol>
+                            <li>Set "Sound for other alerts" above to <strong>Silent</strong>, so only calls ring.</li>
+                            <li>On your phone open <strong>Settings → Notifications → App notifications</strong> (on some phones: Settings → Apps).</li>
+                            <li>Tap <strong>Zola</strong> if you added Zola to your home screen, otherwise <strong>Chrome</strong>.</li>
+                            <li>Open the notification category for <strong>zola-deploy-v2.onrender.com</strong> (in Chrome it's under "Sites").</li>
+                            <li>Tap <strong>Sound</strong> and pick any ringtone. Turn on "Pop on screen" too, so calls show over other apps.</li>
+                            <li>Come back and tap <strong>Test call</strong>.</li>
+                        </ol>
+                    </details>
                     <span class="set-label">Quiet hours (no calls, except ones you asked for)</span>
                     <div class="set-row"><input type="time" id="quiet-start" aria-label="Quiet hours start"><span class="to">to</span><input type="time" id="quiet-end" aria-label="Quiet hours end"></div>
                     <div class="set-row test-row">

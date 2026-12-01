@@ -25,6 +25,7 @@ async function show(title, data) {
         data: { url: data.url || "/", act: data.act || null },
         actions: Array.isArray(data.actions) ? data.actions.slice(0, 2) : [],
         requireInteraction: Boolean(data.ring),
+        silent: Boolean(data.silent) && !data.ring, // "only calls make a sound"
         // calls vibrate like a phone ringing, so they feel different from other alerts
         vibrate: data.ring ? [500, 250, 500, 1200, 500, 250, 500, 1200, 500, 250, 500] : undefined,
     });
