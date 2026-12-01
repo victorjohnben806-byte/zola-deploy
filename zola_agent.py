@@ -39,7 +39,7 @@ import zola_booking
 import zola_requests
 import zola_gworkspace as zg
 import zola_llm
-from zola_storage import get_token, get_user, is_connection_drop, pg_pool, save_settings, save_token, store, touch_chat, user_settings
+from zola_storage import all_user_emails, get_token, get_user, is_connection_drop, pg_pool, save_settings, save_token, store, touch_chat, user_settings
 
 # ======================================================================
 # Checkpointer (chat memory)
@@ -2471,17 +2471,60 @@ def _server_search_refused(e: Exception) -> bool:
         "400" in t or "403" in t or "invalid_request" in t or "permission" in t or "not enabled" in t or "disabled" in t)
 
 
+_WARM = {"at": 0.0, "busy": False}
+
+
+def warm_up():
+    """Do the slow first-time work in the background (database link, Google sign-in, loading the tools)
+    so the first message after a quiet spell is quick. Called when the uptime monitor checks in."""
+    if _WARM["busy"] or time.time() - _WARM["at"] < 240:
+        return
+    _WARM["busy"] = True
+
+    def run():
+        t0 = time.time()
+        try:
+            for email in all_user_emails()[:3]:
+                try:
+                    build_agent(email, RequestContext(email, "cwarmup"))
+                except Exception as e:
+                    print(f"[Warm] {type(e).__name__}: {str(e)[:120]}")
+        finally:
+            _WARM.update(at=time.time(), busy=False)
+            if time.time() - t0 > 3:
+                print(f"[Warm] ready in {time.time() - t0:.1f}s")
+
+    threading.Thread(target=run, daemon=True, name="zola-warm").start()
+
+
 def build_agent(email: str, ctx: RequestContext, model: str | None = None):
+    steps, t = [], time.time()
+
+    def lap(name):
+        nonlocal t
+        steps.append(f"{name} {time.time() - t:.1f}s")
+        t = time.time()
+
     user = get_user(email)
-    services = GoogleServices(get_credentials(email))
+    lap("user")
+    creds = get_credentials(email)
+    lap("google sign-in")
+    services = GoogleServices(creds)
     model = model or cfg.LLM_MODEL
     llm = zola_llm.chat_model(model)
-    tools = _with_server_search(make_tools(email, ctx, services, user), model, getattr(cfg, "WEB_SEARCH_MAX_USES", 5),
-                                user.get("timezone") or cfg.DEFAULT_TIMEZONE)
-    kwargs = dict(tools=tools, checkpointer=checkpointer,
-                  prompt=prompt_for(model, system_prompt(email, user, ctx.channel)))
+    lap("model")
+    tools = make_tools(email, ctx, services, user)
+    lap(f"{len(tools)} tools")
+    tools = _with_server_search(tools, model, getattr(cfg, "WEB_SEARCH_MAX_USES", 5), user.get("timezone") or cfg.DEFAULT_TIMEZONE)
+    prompt = prompt_for(model, system_prompt(email, user, ctx.channel))
+    lap("instructions")
+    kwargs = dict(tools=tools, checkpointer=checkpointer, prompt=prompt)
     try:
-        return create_react_agent(llm, pre_model_hook=_hook_for(model, ctx), **kwargs)
+        agent = create_react_agent(llm, pre_model_hook=_hook_for(model, ctx), **kwargs)
+        lap("assemble")
+        if sum(float(x.rsplit(" ", 1)[1][:-1]) for x in steps) > 1.5:
+            print(f"[Timing] getting ready: {', '.join(steps)}")
+        return agent
     except TypeError:  # older langgraph without pre_model_hook
         return create_react_agent(llm, **kwargs)
 
@@ -2546,10 +2589,7 @@ def _run_with_fixes(email, ctx, model, config, content, on_text, first: bool) ->
     """One model's attempt at the reply. Problems with a known fix are fixed and retried here:
     Claude rejecting saved thinking, or Anthropic refusing its web search tool."""
     for attempt in range(3):
-        tb = time.time()
         agent = build_agent(email, ctx, model=model)
-        if time.time() - tb > 1.5:
-            print(f"[Timing] getting ready took {time.time() - tb:.1f}s (Google sign-in, tools, prompt)")
         if first and attempt == 0:
             _repair_thread(agent, config)
             payload = {"messages": [_user_message(ctx, content)]}

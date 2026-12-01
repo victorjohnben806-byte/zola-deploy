@@ -281,6 +281,10 @@ def index():
 
 @app.route("/healthz")
 def healthz():
+    try:  # the uptime monitor's visit keeps Zola warm, not just awake
+        zagent.warm_up()
+    except Exception as e:
+        print(f"[Warm] skipped: {e!r}")
     return "ok", 200
 
 
