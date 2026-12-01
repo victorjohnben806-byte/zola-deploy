@@ -991,7 +991,8 @@ def _note_in_thread(email: str, chat_id: str, text: str):
 def _write_note(email: str, chat_id: str, text: str):
     try:
         agent = build_agent(email, RequestContext(email, chat_id))
-        agent.update_state({"configurable": {"thread_id": thread_id(email, chat_id)}}, {"messages": [AIMessage(content=text)]})
+        agent.update_state({"configurable": {"thread_id": thread_id(email, chat_id)}},
+                           {"messages": [AIMessage(content=text, additional_kwargs={"sent_at": time.time()})]})
     except Exception as e:
         print(f"[Actions] Could not record outcome in chat: {e}")
 
@@ -2276,7 +2277,7 @@ How to work:
 - Be warm and concise. Use {first}'s name now and then, not in every reply. Use light markdown (bold, short lists, links) when it helps readability. Include links to emails, events and files when you have them.
 - Show times in {first}'s timezone in a friendly format (e.g. "Tue 18 Nov, 3:00 PM").{CHANNEL_NOTES.get(channel, "")}{_memory_block(email, first)}
 {NOW_MARK}
-Current date and time: {now.strftime('%A, %d %B %Y, %H:%M')} ({tz_name}, UTC{offset[:3]}:{offset[3:]}).
+Current date and time: {now.strftime('%A, %d %B %Y, %H:%M')} ({tz_name}, UTC{offset[:3]}:{offset[3:]}). This is "today" - messages in the chat are stamped with when they were sent, and older ones are from earlier days, so never take today's date from them.
 Work out relative dates ("tomorrow", "next Friday", "in 2 hours") from this, and always pass ISO 8601 times with the UTC offset to tools.{_requests_block(email)}"""
 
 
@@ -2391,16 +2392,50 @@ def _for_model(messages: list, claude: bool, drop_all_thinking: bool = False) ->
     return out
 
 
+def _user_message(ctx, content):
+    """The user's message, stamped with when it was sent (one chat runs for weeks: the model needs to
+    know which messages are from today and which are days old)."""
+    if not getattr(ctx, "sent_at", None):
+        ctx.sent_at = time.time()
+    return HumanMessage(content=content, additional_kwargs={"sent_at": ctx.sent_at})
+
+
+def _when(ts: float, tz) -> str:
+    d = datetime.fromtimestamp(ts, tz)
+    return f"{d:%a} {d.day} {d:%b %Y, %H:%M}"
+
+
+def _with_times(messages: list, tz) -> list:
+    """Show the model when each message was sent: '[Sent Tue 1 Dec 2026, 10:52]'. Copies only; the
+    saved chat is unchanged, and the same messages always get the same text (so Claude's thinking
+    stays valid across the steps of a turn)."""
+    out = []
+    for m in messages:
+        ts = (getattr(m, "additional_kwargs", None) or {}).get("sent_at")
+        if ts and getattr(m, "type", "") == "human":
+            stamp = f"[Sent {_when(ts, tz)}]\n"
+            content = stamp + m.content if isinstance(m.content, str) else [{"type": "text", "text": stamp}] + list(m.content)
+            m = m.model_copy(update={"content": content, "additional_kwargs": {}})
+        elif ts and getattr(m, "type", "") == "ai" and isinstance(m.content, str) and not getattr(m, "tool_calls", None):
+            m = m.model_copy(update={"content": f"[Zola's note, {_when(ts, tz)}] {m.content}", "additional_kwargs": {}})
+        out.append(m)
+    return out
+
+
 def _pre_model_hook(state):
     return {"llm_input_messages": _trim_history(state["messages"])}
 
 
 def _hook_for(model: str, ctx: "RequestContext | None" = None):
     claude = zola_llm.is_claude(model)
+    try:
+        tz = cfg.tz((get_user(ctx.email).get("timezone") if ctx else "") or cfg.DEFAULT_TIMEZONE)
+    except Exception:
+        tz = cfg.tz(cfg.DEFAULT_TIMEZONE)
 
     def hook(state):
         drop = bool(ctx and getattr(ctx, "drop_thinking", False))
-        return {"llm_input_messages": _for_model(_trim_history(state["messages"]), claude, drop)}
+        return {"llm_input_messages": _for_model(_with_times(_trim_history(state["messages"]), tz), claude, drop)}
     return hook
 
 
@@ -2481,16 +2516,29 @@ def _chunk_text(chunk) -> str:
 
 
 def _stream_run(agent, payload, config, on_text) -> dict:
-    """Run the agent, passing its words to on_text as they're written; returns the final state."""
+    """Run the agent, passing its words to on_text as they're written; returns the final state.
+    Logs where the time went, e.g. '[Timing] first words 1.4s | tools: list_calendar_events 0.6s | total 3.9s'."""
+    t0 = time.time()
+    first = None
+    tools, last_ai = [], t0
     for item in agent.stream(payload, config=config, stream_mode="messages"):
         chunk, meta = item if isinstance(item, tuple) else (item, {})
-        if (meta or {}).get("langgraph_node", "agent") != "agent":
+        node = (meta or {}).get("langgraph_node", "agent")
+        if node == "tools":
+            tools.append(f"{getattr(chunk, 'name', '') or 'tool'} {time.time() - last_ai:.1f}s")
+            last_ai = time.time()
+            continue
+        if node != "agent":
             continue
         if "Chunk" not in type(chunk).__name__ and getattr(chunk, "type", "") != "ai":
             continue
+        last_ai = time.time()
         t = _chunk_text(chunk)
         if t:
+            if first is None:
+                first = time.time() - t0
             on_text(t)
+    print(f"[Timing] first words {first or 0:.1f}s | tools: {', '.join(tools) or 'none'} | total {time.time() - t0:.1f}s")
     return {"messages": (agent.get_state(config).values or {}).get("messages", [])}
 
 
@@ -2498,13 +2546,16 @@ def _run_with_fixes(email, ctx, model, config, content, on_text, first: bool) ->
     """One model's attempt at the reply. Problems with a known fix are fixed and retried here:
     Claude rejecting saved thinking, or Anthropic refusing its web search tool."""
     for attempt in range(3):
+        tb = time.time()
         agent = build_agent(email, ctx, model=model)
+        if time.time() - tb > 1.5:
+            print(f"[Timing] getting ready took {time.time() - tb:.1f}s (Google sign-in, tools, prompt)")
         if first and attempt == 0:
             _repair_thread(agent, config)
-            payload = {"messages": [HumanMessage(content=content)]}
+            payload = {"messages": [_user_message(ctx, content)]}
         else:
             # The message is usually saved already: carry on from where the last try stopped.
-            payload = None if _last_is_our_message(agent, config, content) else {"messages": [HumanMessage(content=content)]}
+            payload = None if _last_is_our_message(agent, config, content) else {"messages": [_user_message(ctx, content)]}
         try:
             result = _stream_run(agent, payload, config, on_text) if on_text else agent.invoke(payload, config=config)
             return clean_ai_text(message_text(result["messages"][-1].content))
@@ -2667,16 +2718,25 @@ def chat_history(email: str, chat_id: str) -> list[dict]:
     if not tup:
         return []
     out = []
+    last_at = None  # replies have no time of their own: they came just after the message they answer
     for m in (tup.checkpoint.get("channel_values") or {}).get("messages", []):
         kind = getattr(m, "type", "")
+        at = (getattr(m, "additional_kwargs", None) or {}).get("sent_at") or None
+        last_at = at or last_at
         if kind == "human":
-            out.append(_human_entry(m))
+            entry = _human_entry(m)
         elif kind == "ai":
             body = clean_ai_text(message_text(m.content))
             if body.strip().lower().rstrip(".").startswith(OUT_OF_STEPS):
                 continue  # replaced by the background-job note that follows it
-            if body and not getattr(m, "tool_calls", None):
-                out.append({"role": "assistant", "content": body})
+            if not body or getattr(m, "tool_calls", None):
+                continue
+            entry = {"role": "assistant", "content": body}
+        else:
+            continue
+        if last_at:
+            entry["at"] = last_at
+        out.append(entry)
     return out
 
 
@@ -2756,17 +2816,23 @@ def _archive(email: str, chat_id: str, entries: list[dict]):
 
 def _entries(messages: list) -> list[dict]:
     out = []
+    last_at = None
     for m in messages:
         kind = getattr(m, "type", "")
+        last_at = (getattr(m, "additional_kwargs", None) or {}).get("sent_at") or last_at
+        e = None
         if kind == "human":
             e = _human_entry(m)
             if e["role"] == "user":
                 e["content"] = e["content"][:6000]
-            out.append(e)
         elif kind == "ai" and not getattr(m, "tool_calls", None):
             body = clean_ai_text(message_text(m.content))
             if body and not body.strip().lower().rstrip(".").startswith(OUT_OF_STEPS):
-                out.append({"role": "assistant", "content": body[:6000]})
+                e = {"role": "assistant", "content": body[:6000]}
+        if e:
+            if last_at:
+                e["at"] = last_at
+            out.append(e)
     return out
 
 

@@ -339,7 +339,44 @@
         return openChat(mainId());
     }
 
+    // Day lines between messages ("Today", "Yesterday", "Fri 27 Nov"), like a messaging app
+    function dayLabel(ts) {
+        const d = new Date(ts * 1000), now = new Date();
+        const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+        const diff = Math.round((day(now) - day(d)) / 86400000);
+        if (diff === 0) return "Today";
+        if (diff === 1) return "Yesterday";
+        return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+    }
+
+    function addDayLine(label) {
+        const el = document.createElement("div");
+        el.className = "day-line";
+        el.textContent = label;
+        $("messages").appendChild(el);
+    }
+
+    function lastDayLine() {
+        const lines = $("messages").querySelectorAll(".day-line");
+        return lines.length ? lines[lines.length - 1].textContent : "";
+    }
+
+    function tidyDayLines() { // after joining an older page on top: drop repeats of the same day
+        let prev = "";
+        $("messages").querySelectorAll(".day-line").forEach((el) => {
+            if (el.textContent === prev) el.remove(); else prev = el.textContent;
+        });
+    }
+
+    function ensureToday() {
+        if (lastDayLine() !== "Today" && $("messages").querySelector(".msg")) addDayLine("Today");
+    }
+
     function renderMessage(m) {
+        if (m.at) {
+            const label = dayLabel(m.at);
+            if (label !== lastDayLine()) addDayLine(label);
+        }
         if (m.role === "user") addUserMessage(m.content, m.attachments || [], false, m.reply_to || null);
         else if (m.role === "event") addEvent(m.content);
         else addZolaMessage(m.content, { animate: false });
@@ -394,6 +431,7 @@
                 if (data.more) addLoadEarlier(id, data.start);
                 data.messages.forEach(renderMessage);
                 existing.forEach((n) => msgs.appendChild(n));
+                tidyDayLines();
                 if (state.loaded && state.loaded.id === id) state.loaded.start = data.start;
                 msgs.scrollTop = msgs.scrollHeight - fromBottom;
             } catch (e) {
@@ -601,6 +639,7 @@
         stopListening();
         markTiming("sent");
         const reply = state.replyTo;
+        ensureToday();
         addUserMessage(text, attachment ? [attachment.name] : [], true, reply);
         input.value = "";
         autosize();
@@ -617,14 +656,17 @@
             const body = { message: text, chat_id: state.chatId || (state.separate ? null : mainId()), new_chat: !state.chatId && state.separate,
                 attachment, timezone: tz(), live: state.live };
             if (reply) body.reply_to = reply.kind === "alert" ? { alert: reply.id } : { quote: reply.body };
-            let data;
-            if (state.live && window.ReadableStream && window.TextDecoder) {
-                data = await streamChat(body, state.abort.signal);
+            let data, liveBubble = null;
+            if (window.ReadableStream && window.TextDecoder) {
+                // words appear (or are spoken, in live voice) as Zola writes them, not all at the end
+                const sink = state.live ? speakStream({ captions: true }) : textStream(typing, (b) => { liveBubble = b; });
+                data = await streamChat(body, state.abort.signal, sink);
                 streamed = true;
             } else {
                 data = await api("/api/chat", { method: "POST", signal: state.abort.signal, body });
             }
             typing.remove();
+            liveBubble?.remove(); // replaced by the finished message below
             const firstMessage = state.chatId !== data.chat_id;
             state.chatId = data.chat_id;
             state.separate = !isMain(data.chat_id);
@@ -632,7 +674,7 @@
             if (firstMessage) $("chat-title").textContent = isMain(data.chat_id) ? "Zola" : data.chat.title;
             if (state.loaded && state.loaded.id === data.chat_id) state.loaded.total += 2;
             else state.loaded = { id: data.chat_id, total: 2, start: 0 };
-            addZolaMessage(data.response);
+            addZolaMessage(data.response, { animate: !liveBubble });
             (data.actions || []).forEach(addActionCard);
             if (state.live && !streamed) speak(data.response, null, { captions: true }); // captions appear as each part is spoken
         } catch (e) {
@@ -655,8 +697,39 @@
         }
     }
 
-    // Live voice: read the reply as it's written and speak each sentence as soon as it's complete.
-    async function streamChat(body, signal) {
+    // Typed chat: show the reply as it's written. The finished message replaces this bubble at the end.
+    function textStream(typing, onBubble) {
+        let el = null, text = "", timer = null;
+        const draw = () => {
+            timer = null;
+            if (!el) return;
+            const body = el.querySelector(".bubble");
+            body.innerHTML = renderMarkdown(text);
+            scrollDown();
+        };
+        return {
+            push(t) {
+                if (!t) return;
+                if (!el) {
+                    typing.remove();
+                    el = document.createElement("div");
+                    el.className = "msg zola streaming";
+                    el.innerHTML = `<div class="avatar">${typing.querySelector(".avatar")?.innerHTML || ""}</div><div class="bubble"></div>`;
+                    $("messages").appendChild(el);
+                    onBubble(el);
+                }
+                text += t;
+                if (!timer) timer = setTimeout(draw, 60); // redraw at most ~16 times a second
+            },
+            reset() { text = ""; if (el) el.querySelector(".bubble").innerHTML = ""; },
+            cancel() { clearTimeout(timer); },
+            end() { clearTimeout(timer); },
+        };
+    }
+
+    // Read the reply as it's written: live voice speaks each sentence as soon as it's complete;
+    // typed chat shows the words as they arrive.
+    async function streamChat(body, signal, speaker) {
         const res = await fetch("/api/chat", {
             method: "POST", signal, credentials: "same-origin",
             headers: { "X-Requested-With": "zola", "Content-Type": "application/json" },
@@ -668,7 +741,6 @@
             if (res.status === 401) showAuth(data.code === "reauth" ? (data.message || "") : "");
             throw new Error(data.message || "Something went wrong.");
         }
-        const speaker = speakStream({ captions: true });
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = "", result = null;
