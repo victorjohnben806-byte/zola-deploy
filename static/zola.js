@@ -119,7 +119,7 @@
         } else if (!state.chatId) {
             await openMain();
         }
-        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) ringInApp(callId);
+        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) ringInApp(callId, { sound: false }); // she tapped the call: it already rang
     }
 
     // ---- calls through the app (no phone line needed): ring, answer, then talk in live voice
@@ -137,7 +137,30 @@
         pulse: { every: 1.6, notes: [[0, 520, 0.15, "square"], [0.22, 520, 0.15, "square"], [0.44, 520, 0.15, "square"]] },
     };
     const ringChoice = () => { try { return localStorage.getItem("zola_ringtone") || "classic"; } catch { return "classic"; } };
-    const ringFile = () => { try { return localStorage.getItem("zola_ringtone_file") || ""; } catch { return ""; } };
+    // "My own sound" is kept in this browser's storage (IndexedDB: room for a full ringtone, unlike localStorage)
+    let ownSoundUrl = "";
+    const ringFile = () => ownSoundUrl;
+    function soundStore(mode, work) {
+        return new Promise((resolve, reject) => {
+            const open = indexedDB.open("zola", 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("kv");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const tx = open.result.transaction("kv", mode), req = work(tx.objectStore("kv"));
+                tx.oncomplete = () => resolve(req && req.result);
+                tx.onerror = () => reject(tx.error);
+            };
+        });
+    }
+    async function loadOwnSound() {
+        try {
+            const blob = await soundStore("readonly", (s) => s.get("ringtone"));
+            if (blob) { ownSoundUrl = URL.createObjectURL(blob); return; }
+            const old = localStorage.getItem("zola_ringtone_file"); // saved by an older version
+            if (old) ownSoundUrl = old;
+        } catch { /* no storage: built-in ringtones still work */ }
+    }
+    loadOwnSound();
 
     let ringer = null;
     function startRingtone(choice = ringChoice(), vibrate = true) {
@@ -145,8 +168,11 @@
         if (choice === "custom" && ringFile()) {
             const a = new Audio(ringFile());
             a.loop = true;
-            a.play().catch(() => {});
-            ringer = { stop: () => { a.pause(); a.src = ""; } };
+            ringer = { stop: () => { a.pause(); a.removeAttribute("src"); } };
+            a.play().catch(() => { // the sound wouldn't play (format, or the browser blocked it): use the built-in ring
+                if (ringer && ringer.audio === a) startRingtone("classic", false);
+            });
+            ringer.audio = a;
         } else {
             try {
                 const tone = RINGTONES[choice] || RINGTONES.classic;
@@ -174,29 +200,39 @@
         sel.value = ringChoice() === "custom" && !ringFile() ? "classic" : ringChoice();
         const hint = () => {
             const own = ringFile() ? " Your own sound is saved on this device." : "";
-            $("ringtone-hint").textContent = "When Zola is closed, calls use your phone's notification sound for Zola, with a long ring-like vibration, and stay on screen until you answer." + own;
+            $("ringtone-hint").textContent = "Calls vibrate like a phone ringing and stay on screen until you answer. With \"My phone's sound\" they play the sound your phone uses for Zola, even while Zola is open." + own;
         };
         hint();
         sel.onchange = () => {
             if (sel.value === "custom") { $("ringtone-file").click(); return; }
             try { localStorage.setItem("zola_ringtone", sel.value); } catch { /* ignore */ }
         };
-        $("ringtone-file").onchange = () => {
+        $("ringtone-file").onchange = async () => {
             const f = $("ringtone-file").files[0];
             $("ringtone-file").value = "";
             if (!f) { sel.value = ringChoice(); return; }
-            if (f.size > 1.5 * 1024 * 1024) { toast("That sound is too big", "Pick a sound under 1.5 MB (a short clip works best).", "error"); sel.value = ringChoice(); return; }
-            const r = new FileReader();
-            r.onload = () => {
-                try {
-                    localStorage.setItem("zola_ringtone_file", r.result);
-                    localStorage.setItem("zola_ringtone", "custom");
-                    sel.value = "custom";
-                    toast("Ringtone set", f.name);
-                } catch { toast("Couldn't save that sound", "This browser has no room for it. Try a shorter clip.", "error"); sel.value = "classic"; }
-                hint();
-            };
-            r.readAsDataURL(f);
+            if (f.size > 15 * 1024 * 1024) { toast("That sound is too big", "Pick a sound under 15 MB.", "error"); sel.value = ringChoice(); return; }
+            const url = URL.createObjectURL(f);
+            const ok = await new Promise((resolve) => { // make sure this phone can actually play it
+                const a = new Audio();
+                a.oncanplay = () => resolve(true);
+                a.onerror = () => resolve(false);
+                setTimeout(() => resolve(false), 5000);
+                a.src = url;
+            });
+            if (!ok) { URL.revokeObjectURL(url); toast("Can't play that file", "Pick an MP3, M4A, OGG or WAV sound.", "error"); sel.value = ringChoice(); return; }
+            try {
+                await soundStore("readwrite", (s) => s.put(f, "ringtone"));
+                try { localStorage.removeItem("zola_ringtone_file"); localStorage.setItem("zola_ringtone", "custom"); } catch { /* ignore */ }
+                ownSoundUrl = url;
+                sel.value = "custom";
+                toast("Ringtone set", f.name);
+            } catch {
+                URL.revokeObjectURL(url);
+                toast("Couldn't save that sound", "This browser has no room for it. Try a shorter clip.", "error");
+                sel.value = ringChoice();
+            }
+            hint();
         };
         $("ringtone-play").onclick = () => {
             const btn = $("ringtone-play");
@@ -213,7 +249,8 @@
             const d = e.data || {};
             if (d.type === "ring" && d.url) {
                 const id = new URL(d.url, location.origin).searchParams.get("call");
-                if (id && ringsHere()) ringInApp(id);
+                // sound:false = the phone is already ringing with its own sound; just show the call on screen
+                if (id && ringsHere()) ringInApp(id, { sound: d.sound !== false });
             } else if (d.type === "open" && d.url && state.me) {
                 // a notification was tapped while Zola was already open: go there without reloading
                 openFromUrl(new URL(d.url, location.origin).searchParams);
@@ -221,14 +258,21 @@
         });
     }
 
-    async function ringInApp(callId) {
+    async function ringInApp(callId, { sound = true } = {}) {
         let call;
         try { call = await api(`/api/calls/app/${callId}`); } catch (e) { toast("Missed call", e.message, "error"); return; }
         const box = $("call-ring");
         $("call-ring-reason").textContent = call.reason || "Call";
         box.hidden = false;
-        startRingtone(); // may stay silent until the page has been tapped (browser rule); the screen still shows the call
-        const done = () => { stopRingtone(); box.hidden = true; };
+        if (sound) startRingtone(); // may stay silent until the page has been tapped (browser rule); the screen still shows the call
+        else if (navigator.vibrate) navigator.vibrate(0);
+        const done = () => {
+            stopRingtone();
+            box.hidden = true;
+            // stop the phone's own ring too (the call notification)
+            navigator.serviceWorker?.ready.then((r) => r.getNotifications({ tag: `call-${callId}` }))
+                .then((ns) => (ns || []).forEach((n) => n.close())).catch(() => {});
+        };
         $("call-decline").onclick = () => { done(); openChat(call.chat_id); };
         $("call-answer").onclick = async () => {
             done();
@@ -1840,6 +1884,9 @@
         $("nag-on").checked = s.nag_until_done !== false;
         $("call-ring-on").value = s.call_ring_on || "phone";
         $("alert-sound").value = s.alert_sound || "on";
+        $("call-sound").value = s.call_sound || "phone";
+        $("zola-ringtone-box").hidden = $("call-sound").value !== "zola";
+        $("call-sound").onchange = () => { $("zola-ringtone-box").hidden = $("call-sound").value !== "zola"; };
         setupRingtoneSettings();
         $("nag-minutes").value = String(s.nag_minutes || 60);
         $("nag-urgent").value = String(s.nag_urgent_minutes || 30);
@@ -1891,6 +1938,7 @@
                     nag_until_done: $("nag-on").checked,
                     call_ring_on: $("call-ring-on").value,
                     alert_sound: $("alert-sound").value,
+                    call_sound: $("call-sound").value,
                     nag_minutes: Number($("nag-minutes").value),
                     nag_urgent_minutes: Number($("nag-urgent").value),
                     live_look: $("live-look").value,
@@ -1925,7 +1973,16 @@
         try {
             const r = await api("/api/contact/test", { method: "POST", body: { channel } });
             if (r.app_call) {
-                if (ringsHere()) { closeSettings(); ringInApp(r.app_call); return; }
+                if (ringsHere()) {
+                    closeSettings();
+                    const pushed = !/no phone could ring/i.test(r.message);
+                    const phoneSound = (state.me?.settings?.call_sound || "phone") === "phone";
+                    // "My phone's sound": the call notification rings with the sound picked in the phone's settings,
+                    // so Zola only shows the call. If notifications are off here, Zola rings itself and says why.
+                    ringInApp(r.app_call, { sound: !(phoneSound && pushed) });
+                    if (phoneSound && !pushed) toast("Using Zola's ringtone", "Turn on notifications for Zola on this phone (Settings > Alerts) to ring with your phone's sound.", "error");
+                    return;
+                }
                 const reached = !/no phone could ring/i.test(r.message);
                 toast(reached ? "Ringing your phone" : "Your phone can't ring yet", reached ? "Calls only ring on your phone (change it below)." : r.message, reached ? "" : "error");
                 return;

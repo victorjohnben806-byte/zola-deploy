@@ -104,7 +104,8 @@ DEFAULT_SETTINGS = {
     "voice_words": "",
     "voice_interrupt": True,
     "call_ring_on": "phone",
-    "alert_sound": "on",  # "calls_only": other alerts arrive silently, so the phone's sound (set to a ringtone) means a call  # calls through the app ring on: phone (mobile devices only) / all
+    "alert_sound": "on",
+    "call_sound": "phone",  # calls ring with the phone's own notification sound ("zola": Zola's ringtone while it's open)  # "calls_only": other alerts arrive silently, so the phone's sound (set to a ringtone) means a call  # calls through the app ring on: phone (mobile devices only) / all
     "nag_until_done": True,  # keep reminding about to-dos until the user says they're done
     "nag_minutes": 60,  # how often, for normal to-dos
     "nag_urgent_minutes": 30,  # how often, for urgent ones  # live voice: talk over Zola to interrupt her

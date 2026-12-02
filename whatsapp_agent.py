@@ -557,6 +557,8 @@ def api_settings(email):
             changes["call_ring_on"] = data["call_ring_on"]
         if data.get("alert_sound") in ("on", "calls_only"):
             changes["alert_sound"] = data["alert_sound"]
+        if data.get("call_sound") in ("phone", "zola"):
+            changes["call_sound"] = data["call_sound"]
         if isinstance(data.get("nag_until_done"), bool):
             changes["nag_until_done"] = data["nag_until_done"]
         if data.get("nag_minutes") in (30, 60, 120, 180):

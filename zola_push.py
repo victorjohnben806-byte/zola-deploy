@@ -95,7 +95,8 @@ def send(email: str, title: str, body: str, url: str = "/", tag: str = "", actio
     silent = not ring and (user_settings(email).get("alert_sound") == "calls_only")
     payload = json.dumps({"title": title, "body": body, "url": url or "/", "tag": tag,
                           **({"actions": actions[:2], "act": act} if actions and act else {}), **({"ring": True} if ring else {}),
-                          **({"silent": True} if silent else {})})
+                          **({"silent": True} if silent else {}),
+                          **({"ring_mode": user_settings(email).get("call_sound", "phone")} if ring else {})})
     delivered, dead = 0, []
     for sub in subs:
         try:

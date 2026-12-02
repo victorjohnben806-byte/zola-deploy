@@ -11,10 +11,15 @@ self.addEventListener("push", (event) => {
 
 async function show(title, data) {
     if (data.ring) {
-        // Zola is open and on screen: let the page ring (with your chosen ringtone) instead of a notification
         const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
         const seen = open.find((c) => c.visibilityState === "visible");
-        if (seen) { seen.postMessage({ type: "ring", url: data.url || "/" }); return; }
+        if (seen) {
+            // Zola is on screen: show the call there too. With "Zola's ringtone" the page rings instead of the
+            // phone; otherwise the phone's own sound rings (the notification below) and the page stays quiet.
+            const own = data.ring_mode === "zola";
+            seen.postMessage({ type: "ring", url: data.url || "/", sound: own });
+            if (own) return;
+        }
     }
     return self.registration.showNotification(title, {
         body: data.body || "",
