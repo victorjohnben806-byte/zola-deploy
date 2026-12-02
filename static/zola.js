@@ -970,11 +970,55 @@
         return nav;
     }
 
+    // ---- loudspeaker (phones). While the microphone is open, Android treats the page like a phone call and
+    // plays sound through the earpiece. With Speaker on, Zola lets go of the microphone while she talks (so
+    // her voice comes out of the loudspeaker) and opens it again to listen. Tap the core to interrupt her.
+    const speakerOn = () => { try { return localStorage.getItem("zola_speaker") !== "off"; } catch { return true; } };
+    function setupSpeakerButton() {
+        const btn = $("hud-speaker");
+        if (!isMobileDevice()) return; // computers already use their speakers
+        btn.hidden = false;
+        const show = () => {
+            btn.setAttribute("aria-pressed", String(speakerOn()));
+            btn.setAttribute("aria-label", speakerOn() ? "Loudspeaker on. Tap for the earpiece" : "Earpiece. Tap for the loudspeaker");
+            btn.title = speakerOn() ? "Loudspeaker" : "Earpiece";
+        };
+        show();
+        btn.addEventListener("click", () => {
+            try { localStorage.setItem("zola_speaker", speakerOn() ? "off" : "on"); } catch { /* ignore */ }
+            show();
+            if (speakerOn() && speech) releaseMic(); // switch now if she's talking
+            toast(speakerOn() ? "Loudspeaker" : "Earpiece", speakerOn() ? "Zola talks through the loudspeaker. Tap the circle to interrupt her." : "Zola talks through the earpiece, and you can talk over her.");
+        });
+    }
+    const usesSpeaker = () => state.live && isMobileDevice() && speakerOn();
+
+    function releaseMic() {
+        try { dg.src?.disconnect(); dg.proc?.disconnect(); } catch { /* ignore */ }
+        dg.src = dg.proc = null;
+        dg.stream?.getTracks().forEach((t) => t.stop());
+        dg.stream = null;
+    }
+
+    async function reopenMic() {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        if (dg.stream) { stream.getTracks().forEach((t) => t.stop()); return; }
+        dg.stream = stream;
+        dgWireAudio();
+    }
+
     // ---- talking over Zola (cloud speech only): keep hearing while she speaks, ignore her own voice
     function listenForInterrupt() {
         keepListening = false;
         clearTimeout(silenceTimer);
         if (recognition && listening) { try { recognition.stop(); } catch { /* ignore */ } }
+        if (usesSpeaker()) { // let go of the microphone so the phone uses the loudspeaker
+            dgPause();
+            releaseMic();
+            listening = false;
+            $("mic-btn").classList.remove("recording");
+            return;
+        }
         const can = state.live && state.me?.settings?.voice_interrupt !== false && dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN;
         if (!can) { stopListening(); return; }
         dg.guard = true;
@@ -1056,7 +1100,13 @@
         dg.guard = false;
         dg.finals = [];
         dg.interim = "";
-        if (dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN) { dg.sending = true; micOn(); return; }
+        if (dg.active && dg.ws && dg.ws.readyState === WebSocket.OPEN) {
+            if (!dg.stream) { // let go of while Zola was talking on the loudspeaker
+                try { await reopenMic(); } catch (e) { dgFallback(e && e.message); return; }
+                if (!keepListening) return;
+            }
+            dg.sending = true; micOn(); return;
+        }
         dg.active = true;
         // the audio context must start inside the tap, before any waiting
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -2300,6 +2350,7 @@
         document.addEventListener("zola-theme", showThemeButton);
         showThemeButton();
         $("hud-end").addEventListener("click", () => { if (state.live) toggleLive(); });
+        setupSpeakerButton();
         $("hud-mute").addEventListener("click", hudMute);
         $("hud-core").addEventListener("click", hudCoreTap);
 

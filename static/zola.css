@@ -566,6 +566,7 @@ body.hud-open { overflow: hidden; }
 .hud-btn { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; color: #CFF3FF; border: 1px solid rgba(0,198,255,.45); background: rgba(0,40,70,.45); transition: all .2s; }
 .hud-btn:hover { background: rgba(0,198,255,.18); box-shadow: 0 0 18px rgba(0,198,255,.4); }
 .hud-btn[aria-pressed=true] { color: #FCA5A5; border-color: rgba(239,68,68,.6); }
+.hud-btn.speaker[aria-pressed=true] { color: #04121C; background: #67E8F9; border-color: #67E8F9; box-shadow: 0 0 18px rgba(103,232,249,.5); }
 .hud-btn.end { border-color: rgba(239,68,68,.55); color: #FCA5A5; background: rgba(70,10,10,.4); }
 .hud-btn.end:hover { background: rgba(239,68,68,.25); box-shadow: 0 0 18px rgba(239,68,68,.4); }
 .hud-hint { font-size: 11px; color: rgba(160,225,255,.4); letter-spacing: .18em; }
