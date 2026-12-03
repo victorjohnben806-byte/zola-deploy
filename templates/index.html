@@ -521,6 +521,15 @@
                     <p class="set-help">What Zola can work with for you. Ask in chat, like "add the client's feedback to my Notion notes" or "export my pitch deck from Canva".</p>
                     <div class="app-list" id="app-list"><p class="set-hint">Checking…</p></div>
                 </section>
+                <section class="set-section">
+                    <h3><svg class="ic"><use href="#i-sparkle"/></svg>Updates from Claude</h3>
+                    <p class="set-help">Your Claude tasks write progress to a Google Sheet. Zola checks it about once a minute and posts each update in your chat, and calls you when an update says "Call me: yes".</p>
+                    <div class="set-row">
+                        <input type="url" id="claude-sheet" placeholder="Paste the Google Sheet link" aria-label="Claude updates sheet link">
+                        <button class="btn-primary" id="claude-sheet-save">Connect</button>
+                    </div>
+                    <p class="set-hint" id="claude-sheet-state"></p>
+                </section>
             </div>
         </div>
         <div class="modal-foot">

@@ -1966,8 +1966,22 @@ def make_tools(email: str, ctx: RequestContext, services: GoogleServices, user: 
         (e.g. 'the address Ada gave', 'what we decided about the BONDE deck'). Returns matching snippets."""
         return search_chat(email, ctx.chat_id, query, limit)
 
+    def claude_updates(sheet_link: str = "", stop: bool = False) -> str:
+        """Updates from the user's Claude tasks (in the Claude app) arrive through a Google Sheet they write to.
+        sheet_link: connect that sheet (Zola then posts each new row here, about once a minute). stop=true:
+        disconnect. With neither: say what's connected."""
+        import zola_claude
+
+        if stop:
+            return zola_claude.disconnect(email)
+        if sheet_link:
+            return zola_claude.connect(email, sheet_link, services)
+        s = zola_claude.settings(email)
+        return (f"Connected to sheet {s['sheet_id']}; {s.get('row', 0)} update(s) received so far." if s.get("sheet_id")
+                else "No Claude updates sheet connected. Ask the user for the sheet's link.")
+
     tools += [remember_about_user, forget_about_user, start_background_job, background_jobs, cancel_background_job, call_me_when_job_done,
-              search_chat_history]
+              search_chat_history, claude_updates]
     tools.append(ask_agent)
     if ctx.groups is None or "agents" in ctx.groups:
         tools += [save_agent, list_agents, delete_agent]

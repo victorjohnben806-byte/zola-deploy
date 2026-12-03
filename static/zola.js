@@ -1881,7 +1881,22 @@
         }));
     }
 
+    async function loadClaudeSheet() {
+        const state_ = $("claude-sheet-state");
+        try {
+            const d = await api("/api/claude-sheet");
+            state_.innerHTML = d.sheet_id
+                ? `Connected · ${d.received} update(s) so far · <button class="link-btn" id="claude-sheet-off">Disconnect</button>`
+                : "Not connected.";
+            $("claude-sheet-off")?.addEventListener("click", async () => {
+                await api("/api/claude-sheet", { method: "DELETE" }).catch(() => {});
+                loadClaudeSheet();
+            });
+        } catch { state_.textContent = ""; }
+    }
+
     async function loadApps() {
+        loadClaudeSheet();
         const box = $("app-list");
         let data;
         try { data = await api("/api/connections"); } catch (e) { box.innerHTML = `<p class="set-hint">Couldn't load apps: ${escapeHtml(e.message)}</p>`; return; }
@@ -2350,6 +2365,17 @@
         document.addEventListener("zola-theme", showThemeButton);
         showThemeButton();
         $("hud-end").addEventListener("click", () => { if (state.live) toggleLive(); });
+        $("claude-sheet-save").addEventListener("click", async () => {
+            const btn = $("claude-sheet-save");
+            btn.disabled = true;
+            try {
+                const r = await api("/api/claude-sheet", { method: "POST", body: { link: $("claude-sheet").value } });
+                toast("Claude updates connected", r.message);
+                $("claude-sheet").value = "";
+            } catch (e) { toast("Couldn't connect the sheet", e.message, "error"); }
+            btn.disabled = false;
+            loadClaudeSheet();
+        });
         setupSpeakerButton();
         $("hud-mute").addEventListener("click", hudMute);
         $("hud-core").addEventListener("click", hudCoreTap);

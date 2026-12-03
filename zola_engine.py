@@ -335,6 +335,16 @@ def _loop():
                 zola_subs.run_due(email, notify)
             except Exception as e:
                 print(f"[Engine] Subscription reminders failed for {email}: {e}")
+            if tick % 2 == 1:
+                try:
+                    import zola_claude
+
+                    if zola_claude.settings(email).get("sheet_id"):
+                        from zola_agent import GoogleServices as _GS4, get_credentials as _creds4
+
+                        zola_claude.check(email, _GS4(_creds4(email)), notify)
+                except Exception as e:
+                    print(f"[Engine] Claude updates failed for {email}: {e}")
             if tick % EMAIL_CHECK_EVERY == 1:
                 try:
                     import zola_requests

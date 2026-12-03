@@ -1267,6 +1267,27 @@ def api_notifications(email):
     return jsonify(status="success", notifications=[n for n in items if not n.get("read")][-30:])
 
 
+@app.route("/api/claude-sheet", methods=["GET", "POST", "DELETE"])
+@api
+def api_claude_sheet(email):
+    """Claude -> Zola updates: the Google Sheet Claude tasks write to."""
+    import zola_claude
+
+    if request.method == "DELETE":
+        return jsonify(status="success", message=zola_claude.disconnect(email))
+    if request.method == "POST":
+        link = str((request.get_json(silent=True) or {}).get("link") or "")
+        try:
+            services = zagent.GoogleServices(zagent.get_credentials(email))
+        except Exception:
+            return jsonify(status="error", message="Connect Google first (Settings > Apps)."), 400
+        msg = zola_claude.connect(email, link, services)
+        ok = msg.startswith("Connected")
+        return jsonify(status="success" if ok else "error", message=msg), (200 if ok else 400)
+    s = zola_claude.settings(email)
+    return jsonify(status="success", sheet_id=s.get("sheet_id", ""), received=s.get("row", 0))
+
+
 @app.route("/api/notifications/<note_id>", methods=["GET"])
 @api
 def api_notification(email, note_id):
