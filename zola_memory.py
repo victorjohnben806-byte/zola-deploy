@@ -100,8 +100,20 @@ def forget_all(email: str):
     store.set(_key(email), [])
 
 
+_ABOUT_ASSISTANT = re.compile(r"\b(zola|the assistant|assistant)\b", re.I)
+_NOT_ABOUT_THEM = re.compile(r"\b(mistake|error|wrong|correct(ed|ion|s)?|apolog|friend|someone else|another person|other person|"
+                             r"not sure who|who (is|was) (speaking|talking|using)|confus)", re.I)
+
+
+def about_assistant(f: dict) -> bool:
+    """A learned 'fact' about Zola's own slips or about who else used the app - not about the user.
+    (Those made Zola repeat old corrections and doubt it was talking to its owner.)"""
+    t = f.get("text", "")
+    return f.get("source") != "you" and bool(_ABOUT_ASSISTANT.search(t)) and bool(_NOT_ABOUT_THEM.search(t))
+
+
 def prompt_block(email: str, first: str) -> str:
-    fs = facts(email)
+    fs = [f for f in facts(email) if not about_assistant(f)]
     if not fs:
         return (f"\n\nMEMORY: you don't know much about {first} yet. Lasting things they tell you (people, work, "
                 "preferences, plans) are remembered automatically; use remember for anything they ask you to keep.")
@@ -126,6 +138,8 @@ who {first} is, people in their life (and how they relate), their work, companie
 things done, standing plans and goals. Only things {first} said or clearly confirmed - not guesses, not the
 assistant's suggestions, not one-off requests or today's errands, not anything already in KNOWN.
 Never include passwords, codes, account or card numbers, ID numbers, health details or anything they asked to keep private.
+Never store anything about the assistant itself (its mistakes, corrections, apologies, how it works), about who else
+used or spoke to the app, or about tasks being done or not done - those are not facts about {first}.
 Write each fact as a short third-person sentence ("Favour's co-founder is Victor"). Usually there is nothing new: return none.
 Return JSON: {{"facts": [{{"text": "...", "category": one of {cats}}}], "outdated": ["exact text of KNOWN facts this exchange shows are no longer true"]}}"""
 
@@ -159,6 +173,8 @@ def learn(email: str, user_text: str, reply: str, first: str = "the user") -> li
             forget(email, old)
     for f in (data.get("facts") or [])[:4]:
         if not isinstance(f, dict) or not isinstance(f.get("text"), str):
+            continue
+        if about_assistant({"text": f["text"], "source": "learned"}):
             continue
         try:
             new = add(email, f["text"], f.get("category", "other"), source="learned")

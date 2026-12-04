@@ -183,8 +183,16 @@ def check_inbox(email: str):
     seen_list = store.get(seen_key)
     first_run = seen_list is None
     seen = set(seen_list or [])
+    order = list(seen_list or [])  # oldest first, so trimming keeps the newest marks
 
     queries = []  # (gmail query, label, kind, watch)
+    expired = [w for w in store.get(f"watches:{email}", []) or [] if w.get("expires_at") and w["expires_at"] < time.time()]
+    if expired:
+        ids = {w["id"] for w in expired}
+        store.update(f"watches:{email}", [], lambda ws: ws.__setitem__(slice(None), [w for w in ws if w.get("id") not in ids]))
+        for w in expired:
+            notify(email, "No reply yet", f"{w.get('label', 'Your email')}: nothing in 2 weeks, so I've stopped watching. "
+                   "Tell me if you want me to follow up.", "email")
     for w in store.get(f"watches:{email}", []) or []:
         # only mail that arrives after the watch was set ("call me when he replies" mustn't fire on yesterday's email)
         since = f" after:{int(w['created_at'])}" if w.get("created_at") else ""
@@ -213,10 +221,14 @@ def check_inbox(email: str):
             print(f"[Engine] Gmail query failed for {email}: {e}")
             continue
         for m in res.get("messages", []):
-            if m["id"] in seen:
+            # each watch keeps its own "seen" marks, so an email the general alerts already looked at
+            # still counts for a watch (a reply someone was waiting for was missed that way)
+            mark = f"{watch['id']}:{m['id']}" if watch else m["id"]
+            if mark in seen:
                 continue
-            seen.add(m["id"])
-            if first_run:
+            seen.add(mark)
+            order.append(mark)
+            if first_run and not watch:
                 continue  # don't flood a brand-new user with old mail
             msg = gmail.users().messages().get(
                 userId="me", id=m["id"], format="metadata", metadataHeaders=["From", "Subject"]
@@ -233,11 +245,19 @@ def check_inbox(email: str):
             if kind == "smart":
                 to_triage.append(item)
             elif watch:
-                alerts.append((label, f"{_sender_name(item['from'])}: {item['subject']}", item["link"]))
-                _note_waited_email(email, label, item)
-                if watch.get("call"):
-                    watch_calls.append(f"{label}. {_sender_name(item['from'])} wrote: {item['subject']}. {item['snippet'][:200]}")
-                if watch.get("once"):
+                # Waiting for a reply to a particular email: only a message in that thread is the reply.
+                # Other mail from them is still mentioned, but as what it is - and the watch carries on.
+                is_reply = not watch.get("thread_id") or msg.get("threadId") == watch["thread_id"]
+                who = _sender_name(item["from"])
+                if is_reply:
+                    title = label if not watch.get("thread_id") else f"{who} replied"
+                else:
+                    title = f"New email from {who} (not a reply to your email)"
+                alerts.append((title, f"{who}: {item['subject']}", item["link"]))
+                _note_waited_email(email, title if watch.get("thread_id") else label, item)
+                if is_reply and watch.get("call"):
+                    watch_calls.append(f"{title}. {who} wrote: {item['subject']}. {item['snippet'][:200]}")
+                if is_reply and watch.get("once"):
                     finished_watches.add(watch["id"])
                     break
             else:
@@ -261,7 +281,7 @@ def check_inbox(email: str):
                 if item["gmail_important"]:
                     alerts.append(("Important email", f"{_sender_name(item['from'])}: {item['subject']}", item["link"]))
 
-    store.set(seen_key, list(seen)[-500:])
+    store.set(seen_key, order[-800:])
     if finished_watches:
         store.update(f"watches:{email}", [], lambda ws: ws.__setitem__(slice(None), [w for w in ws if w.get("id") not in finished_watches]))
     for title, body, link in alerts:

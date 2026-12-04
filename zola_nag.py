@@ -9,6 +9,7 @@ No nudges during quiet hours (or 22:00-07:00 if none are set). After 3 days of n
 thing, Zola stops and says so, rather than nagging forever about something that no longer matters.
 Turn it off with nag_until_done=false.
 """
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -148,19 +149,57 @@ def _upcoming_reminders(email: str) -> list[dict]:
     return out
 
 
+def _same(a: str, b: str) -> bool:
+    n = lambda t: re.sub(r"[^a-z0-9]+", " ", re.sub(r"\(for [^)]*\)$", "", (t or "").lower())).strip()  # noqa: E731
+    return bool(n(a)) and n(a) == n(b)
+
+
+def _close_twins(email: str, title: str, services, skip: tuple = ()) -> int:
+    """One to-do can live in several places (a Zola reminder, a request, a Google Task with the same name).
+    Marking it done in one must close the others, or the leftover keeps coming back as 'overdue'."""
+    closed = 0
+    hit = []
+    store.update(f"reminders:{email}", [], lambda rs: [(r.update(done=True, completed=True), hit.append(1)) for r in rs
+                                                       if not r.get("done") and ("reminder", r.get("task_id")) != skip
+                                                       and _same(r.get("task_name", ""), title)])
+    closed += len(hit)
+    if services is not None:
+        try:
+            res = services.tasks.tasks().list(tasklist="@default", showCompleted=False, maxResults=100).execute()
+            for t in res.get("items", []):
+                if ("task", t["id"]) != skip and t.get("status") != "completed" and _same(t.get("title", ""), title):
+                    services.tasks.tasks().patch(tasklist="@default", task=t["id"], body={"status": "completed"}).execute()
+                    closed += 1
+        except Exception as e:
+            print(f"[Nag] couldn't tick off matching Google Tasks for {email}: {e}")
+    _TASKS.pop(email, None)  # the cached task list is out of date now
+    return closed
+
+
 def mark_done(email: str, item: dict, services=None) -> str:
     if item["kind"] == "reminder":
         store.update(f"reminders:{email}", [], lambda rs: [r.update(done=True, completed=True) for r in rs if r.get("task_id") == item["id"]])
+        _close_twins(email, item["title"], services, ("reminder", item["id"]))
         return f"Done: {item['title']}."
     if item["kind"] == "request":
         import zola_requests
 
         got = zola_requests.complete(services, email, item["id"])
+        _close_twins(email, item["title"], services, ("request", item["id"]))
         return f"Done: {item['title']}." if got else "That request was already done."
     if services is None:
         raise RuntimeError("Google isn't connected, so the task can't be ticked off.")
     services.tasks.tasks().patch(tasklist="@default", task=item["id"], body={"status": "completed"}).execute()
     _touch(email, item, done=True)
+    _close_twins(email, item["title"], services, ("task", item["id"]))
+    try:  # a request whose Google Task this was
+        import zola_requests
+
+        for r in zola_requests.items(email):
+            if r.get("task_id") == item["id"] and r["status"] == "open":
+                zola_requests.complete(None, email, r["id"])
+    except Exception as e:
+        print(f"[Nag] couldn't close the request for task {item['id']}: {e}")
     return f"Done: {item['title']} (ticked off in Google Tasks)."
 
 
