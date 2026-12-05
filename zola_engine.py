@@ -1,5 +1,6 @@
 """Background engine: fires reminders, watches inboxes, and queues notifications
 that the web app picks up (and pushes to phones when Firebase is set up)."""
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -293,11 +294,42 @@ def check_inbox(email: str):
 
 
 # ---------------------------------------------------------------- loop
+MEMORY_GUARD_MB = int(os.getenv("ZOLA_MEMORY_GUARD_MB", "430"))  # Render's free plan stops the server at 512 MB
+
+
+def _memory_guard():
+    """If memory stays high, restart cleanly while Zola is idle, instead of being killed by Render in the
+    middle of a reply. gunicorn starts a fresh worker straight away; nothing saved is lost."""
+    from zola_storage import memory_mb
+
+    mem, _ = memory_mb()
+    if mem < MEMORY_GUARD_MB:
+        return
+    import zola_agent
+
+    zola_agent.free_memory()
+    mem, _ = memory_mb()
+    if mem < MEMORY_GUARD_MB:
+        print(f"[Memory] was high, freed back down to {mem} MB")
+        return
+    if not zola_agent.idle_for_restart():
+        print(f"[Memory] {mem} MB in use; will restart once Zola is idle")
+        return
+    print(f"[Memory] {mem} MB in use, close to the 512 MB limit: restarting cleanly now")
+    import signal
+
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def _loop():
     print("[Engine] Background engine started.")
     tick = 0
     while True:
         tick += 1
+        try:
+            _memory_guard()
+        except Exception as e:
+            print(f"[Memory] guard check failed: {e}")
         try:
             emails = all_user_emails()
         except Exception as e:

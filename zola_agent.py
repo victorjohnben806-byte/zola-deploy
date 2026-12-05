@@ -2523,8 +2523,8 @@ _WARM = {"at": 0.0, "busy": False}
 def warm_up():
     """Do the slow first-time work in the background (database link, Google sign-in, loading the tools)
     so the first message after a quiet spell is quick. Called when the uptime monitor checks in."""
-    if _WARM["busy"] or time.time() - _WARM["at"] < 240:
-        return
+    if _WARM["busy"] or _WARM["at"]:
+        return  # once after each start: what's slow is loading the AI library the first time, not later
     _WARM["busy"] = True
 
     def run():
@@ -2627,7 +2627,11 @@ def _stream_run(agent, payload, config, on_text) -> dict:
             if first is None:
                 first = time.time() - t0
             on_text(t)
-    print(f"[Timing] first words {first or 0:.1f}s | tools: {', '.join(tools) or 'none'} | total {time.time() - t0:.1f}s")
+    from zola_storage import memory_mb
+
+    mem, peak = memory_mb()
+    print(f"[Timing] first words {first or 0:.1f}s | tools: {', '.join(tools) or 'none'} | total {time.time() - t0:.1f}s"
+          f" | memory {mem} MB (peak {peak} MB)")
     return {"messages": (agent.get_state(config).values or {}).get("messages", [])}
 
 
@@ -2644,6 +2648,7 @@ def _run_with_fixes(email, ctx, model, config, content, on_text, first: bool) ->
             payload = None if _last_is_our_message(agent, config, content) else {"messages": [_user_message(ctx, content)]}
         try:
             result = _stream_run(agent, payload, config, on_text) if on_text else agent.invoke(payload, config=config)
+            _slim_saved(agent, config, result["messages"])
             return clean_ai_text(message_text(result["messages"][-1].content))
         except Exception as e:
             if _bad_thinking(e) and not ctx.drop_thinking:
@@ -2669,10 +2674,24 @@ def run_chat(email: str, chat_id: str, text: str, attachment: dict | None, chann
              reply_to: dict | None = None) -> dict:
     """on_text: optional callback that gets the reply's words as they're written (live voice).
     reply_to: the alert or message the user is answering ({kind, title, body, link})."""
-    with thread_busy(email, chat_id):
-        result = _run_chat(email, chat_id, text, attachment, channel, on_text, reply_to)
+    _REPLYING["n"] += 1
+    try:
+        with thread_busy(email, chat_id):
+            result = _run_chat(email, chat_id, text, attachment, channel, on_text, reply_to)
+    finally:
+        _REPLYING["n"] -= 1
+        _REPLYING["last"] = time.time()
     _tidy_later(email, chat_id)
     return result
+
+
+_REPLYING = {"n": 0, "last": 0.0}  # replies in progress right now (the memory guard waits for these)
+
+
+def idle_for_restart() -> bool:
+    """Nothing would be cut off by a restart: no reply being written (or just written), no background job."""
+    busy_jobs = [t for t in threading.enumerate() if t.name.startswith(("zola-job-", "zola-tidy"))]
+    return _REPLYING["n"] == 0 and time.time() - _REPLYING["last"] > 20 and not busy_jobs
 
 
 def _run_chat(email, chat_id, text, attachment, channel, on_text, reply_to):
@@ -2865,8 +2884,8 @@ def search_chat(email: str, chat_id: str, query: str, limit: int = 8) -> str:
 
 
 # ---------------------------------------------------------------- keeping one long chat light
-LIVE_MESSAGES_MAX = int(os.getenv("ZOLA_LIVE_MESSAGES_MAX", "300"))   # tidy up once the saved chat is this long
-LIVE_MESSAGES_KEEP = int(os.getenv("ZOLA_LIVE_MESSAGES_KEEP", "150"))  # ...down to about this many
+LIVE_MESSAGES_MAX = int(os.getenv("ZOLA_LIVE_MESSAGES_MAX", "200"))   # tidy up once the saved chat is this long
+LIVE_MESSAGES_KEEP = int(os.getenv("ZOLA_LIVE_MESSAGES_KEEP", "100"))  # ...down to about this many
 ARCHIVE_CHUNK = 400
 
 
@@ -2925,6 +2944,57 @@ def _entries(messages: list) -> list[dict]:
 _REPLIES_SINCE_TIDY: dict = {}
 
 
+SLIM_TOOL_CHARS = 1500     # finished turns keep this much of a long tool result
+SLIM_ATTACHMENT_CHARS = 1500
+_SLIM_MARK = "[shortened after use"
+
+
+def _slim_saved(agent, config, messages: list):
+    """One chat runs for weeks and the whole saved conversation is loaded for every reply, so big tool results
+    (whole emails, Drive files) and attached-file text from finished turns are cut down to a preview once
+    they've been used. The model only ever sees the last few hours anyway, and can fetch things again."""
+    try:
+        human = [i for i, m in enumerate(messages) if getattr(m, "type", "") == "human"]
+        if not human:
+            return
+        slimmed = []
+        for m in messages[:human[-1]]:  # earlier turns only: never the one that just happened
+            text = m.content if isinstance(m.content, str) else None
+            if text is None or _SLIM_MARK in text or not getattr(m, "id", None):
+                continue
+            kind = getattr(m, "type", "")
+            if kind == "tool" and len(text) > SLIM_TOOL_CHARS + 500:
+                new = text[:SLIM_TOOL_CHARS] + f"\n{_SLIM_MARK}: the full result was {len(text):,} characters; run the tool again if needed]"
+            elif kind == "human" and "<<<ATTACHMENT" in text and len(text) > SLIM_ATTACHMENT_CHARS * 2:
+                new = re.sub(r"(<<<ATTACHMENT[^>]*>>>\n)(.*?)(\n<<<END ATTACHMENT>>>)",
+                             lambda g: g.group(1) + (g.group(2) if len(g.group(2)) <= SLIM_ATTACHMENT_CHARS else
+                                                     g.group(2)[:SLIM_ATTACHMENT_CHARS] + f"\n{_SLIM_MARK}: the file had {len(g.group(2)):,} characters]")
+                             + g.group(3), text, flags=re.S)
+                if new == text:
+                    continue
+            else:
+                continue
+            slimmed.append(m.model_copy(update={"content": new}))
+        if slimmed:
+            agent.update_state(config, {"messages": slimmed})  # same ids: replaces them in the saved chat
+            print(f"[Memory] shortened {len(slimmed)} old message(s) in the saved chat")
+    except Exception as e:
+        print(f"[Memory] couldn't shorten old messages: {e!r}")
+
+
+def free_memory():
+    """Hand memory Python has finished with back to the system (otherwise the process only ever grows)."""
+    import gc
+
+    gc.collect()
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
 def _tidy_later(email: str, chat_id: str):
     key = thread_id(email, chat_id)
     n = _REPLIES_SINCE_TIDY.get(key, 0) + 1
@@ -2962,6 +3032,7 @@ def _tidy(email: str, chat_id: str, full: bool = True):
         print(f"[Memory] tidy skipped for {key}: {e!r}")
     finally:
         lock.release()
+        free_memory()
 
 
 def _prune_checkpoints(key: str, keep: int = 3):
