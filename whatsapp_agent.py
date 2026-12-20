@@ -174,9 +174,12 @@ def oauth2callback():
         traceback.print_exc()
         return _auth_error("failed", f"Google said yes, but Zola couldn't save your sign-in to the database ({type(e).__name__}: {str(e)[:160]}). Open /setup-check and look at the DATABASE_URL lines.")
 
+    after = session.get("after_login") or {}
     session.clear()
     session.permanent = True
     session["user_id"] = email
+    if after.get("to") == "/app/link" and time.time() - float(after.get("at") or 0) < 900:
+        return redirect("/app/link")  # signing in for the Android app: hand the session back to it
     return redirect("/")
 
 
@@ -1314,17 +1317,81 @@ def api_notifications_read(email):
 @app.route("/api/devices", methods=["POST"])
 @api
 def api_devices(email):
-    """Register a Firebase Cloud Messaging token (for a future mobile app / web push)."""
+    """The Zola Android app registers its Firebase push token here, so calls ring on the phone like real calls."""
+    import zola_fcm
+
     token = str((request.get_json(silent=True) or {}).get("token") or "").strip()
     if not token or len(token) > 4096:
         return jsonify(status="error", message="Missing token."), 400
+    zola_fcm.add_token(email, token)
+    return jsonify(status="success", calls_ready=zola_fcm.ready())
 
-    def _add(u):
-        tokens = [t for t in u.get("fcm_tokens", []) if t != token]
-        u["fcm_tokens"] = (tokens + [token])[-5:]
 
-    update_user(email, _add)
-    return jsonify(status="success")
+# ---------------------------------------------------------------- the Android app
+ANDROID_APK_URL = os.getenv("ANDROID_APK_URL") or \
+    "https://github.com/victorjohnben806-byte/zola-deploy/releases/download/android-latest/zola.apk"
+APP_LINK_TTL = 300
+
+
+@app.route("/app")
+def android_app_download():
+    """Short link to the latest Zola Android app (zola.apk)."""
+    return redirect(ANDROID_APK_URL)
+
+
+@app.route("/app/config")
+def android_app_config():
+    """Public Firebase values the app needs to receive pushes (from google-services.json; nothing secret)."""
+    import zola_fcm
+
+    return jsonify(status="success", firebase=zola_fcm.client_config())
+
+
+@app.route("/app/link")
+def android_app_link():
+    """Google won't sign in inside apps, so the app opens this page in the browser. Once signed in here, the
+    'Open the Zola app' button hands a one-time code back to the app, which swaps it for its own session."""
+    email = session.get("user_id")
+    if not email:
+        session["after_login"] = {"to": "/app/link", "at": time.time()}
+        return redirect("/login")
+    import secrets
+
+    code = secrets.token_urlsafe(32)
+    store.set(f"applink:{code}", {"email": email, "at": time.time()})
+    intent = f"intent://signin?code={code}#Intent;scheme=zola;package=com.zola.assistant;end"
+    page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Zola</title>
+<style>body{{font-family:system-ui,sans-serif;background:#0c1019;color:#fff;display:flex;min-height:100vh;margin:0;
+align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}}
+a.btn{{display:inline-block;background:#30a46c;color:#fff;text-decoration:none;padding:16px 28px;border-radius:999px;
+font-size:18px;font-weight:600;margin-top:20px}}p{{color:#aeb6c6;max-width:340px;margin:12px auto}}</style></head>
+<body><main><h1>You're signed in</h1><p>Tap the button to go back to the Zola app. The link works once and only for
+the next 5 minutes.</p><a class="btn" href="{intent}">Open the Zola app</a></main>
+<script>setTimeout(function(){{location.href={json.dumps(intent)};}},300);</script></body></html>"""
+    return Response(page, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/app/claim")
+def android_app_claim():
+    """The app swaps the one-time code from /app/link for a signed-in session of its own."""
+    code = str(request.args.get("code") or "")
+    found = {}
+
+    def _take(item):  # single use: read it and wipe it in one step
+        found.update(item or {})
+        item.clear()
+
+    if re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", code):
+        store.update(f"applink:{code}", {}, _take)
+        store.delete(f"applink:{code}")
+    email = found.get("email")
+    if not email or time.time() - float(found.get("at") or 0) > APP_LINK_TTL:
+        return _auth_error("expired")
+    session.clear()
+    session.permanent = True
+    session["user_id"] = email
+    return redirect("/")
 
 
 @app.errorhandler(500)

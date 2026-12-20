@@ -5,6 +5,8 @@
     const $ = (id) => document.getElementById(id);
     const MAX_UPLOAD_MB = 10;
     const isTouch = window.matchMedia("(pointer: coarse)").matches;
+    // Running inside the Zola Android app (calls ring natively there)
+    const IN_APP = /ZolaAndroid\//.test(navigator.userAgent) && Boolean(window.ZolaApp);
     const state = {
         me: null,
         chatId: null,
@@ -119,8 +121,56 @@
         } else if (!state.chatId) {
             await openMain();
         }
-        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) ringInApp(callId, { sound: false }); // she tapped the call: it already rang
+        if (callId && /^a[a-f0-9]{8,32}$/.test(callId)) {
+            if (params.get("answer") === "1") answerCall(callId); // answered on the phone's call screen
+            else ringInApp(callId, { sound: false }); // she tapped the call: it already rang
+        }
     }
+    // The Android app opens alerts and answered calls here without reloading the page
+    window.zolaOpen = (url) => { if (state.me) openFromUrl(new URL(url, location.origin).searchParams); else location.href = url; };
+
+    // ---- the Zola Android app: real phone-style calls. In the app: what's set up on this phone (with buttons that
+    // open the right phone setting). In a phone's browser: a link to download the app.
+    function renderAndroidBox() {
+        const box = $("android-app-box");
+        if (!box) return;
+        const text = $("android-app-text"), fixes = $("android-app-fixes");
+        fixes.textContent = "";
+        const button = (label, onclick, primary) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = primary ? "btn-primary" : "btn-ghost";
+            b.textContent = label;
+            b.onclick = onclick;
+            fixes.appendChild(b);
+        };
+        if (IN_APP) {
+            let st = {};
+            try { st = JSON.parse(window.ZolaApp.status()); } catch { /* old app */ }
+            const todo = [];
+            if (!st.notifications) todo.push(["notifications", "Turn on notifications"]);
+            if (st.full_screen === false) todo.push(["full_screen", "Allow full-screen calls"]);
+            if (!st.battery) todo.push(["battery", "Let Zola run in the background"]);
+            text.textContent = !st.push
+                ? "Zola app: calls aren't connected yet. Zola's server still needs its Firebase settings."
+                : todo.length ? "Zola app: tap each button below so calls ring even when your phone is locked or asleep."
+                    : "Zola app: calls ring like a normal phone call, with your phone's ringtone.";
+            for (const [which, label] of todo) button(label, () => window.ZolaApp.openSetting(which), true);
+            button("Change the ringtone", () => window.ZolaApp.openSetting("sound"));
+            document.querySelectorAll(".web-calls-only").forEach((el) => { el.hidden = true; });
+            box.hidden = false;
+        } else if (/Android/i.test(navigator.userAgent)) {
+            text.textContent = "Get the Zola app for Android: calls ring like a normal phone call, with your ringtone and a full-screen call screen, even when your phone is locked.";
+            button("Download the Zola app", () => { location.href = "/app"; }, true);
+            box.hidden = false;
+        } else {
+            box.hidden = true;
+        }
+    }
+    // Coming back from a phone setting: show what changed
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && IN_APP && !$("android-app-box")?.hidden) renderAndroidBox();
+    });
 
     // ---- calls through the app (no phone line needed): ring, answer, then talk in live voice
     function isMobileDevice() {
@@ -274,14 +324,19 @@
                 .then((ns) => (ns || []).forEach((n) => n.close())).catch(() => {});
         };
         $("call-decline").onclick = () => { done(); openChat(call.chat_id); };
-        $("call-answer").onclick = async () => {
-            done();
-            try { await api(`/api/calls/app/${callId}`, { method: "POST" }); } catch { /* still answer */ }
-            await openChat(call.chat_id);
-            if (!state.live) toggleLive();
-            speak(call.message);
-        };
+        $("call-answer").onclick = () => { done(); answerCall(callId, call); };
         $("call-answer").focus();
+    }
+
+    // Pick up: open the call's chat, turn on live voice and say what Zola called about
+    async function answerCall(callId, call) {
+        if (!call) {
+            try { call = await api(`/api/calls/app/${callId}`); } catch (e) { toast("Missed call", e.message, "error"); return; }
+        }
+        try { await api(`/api/calls/app/${callId}`, { method: "POST" }); } catch { /* still answer */ }
+        await openChat(call.chat_id);
+        if (!state.live) toggleLive();
+        speak(call.message);
     }
 
 
@@ -984,14 +1039,17 @@
             btn.title = speakerOn() ? "Loudspeaker" : "Earpiece";
         };
         show();
+        if (IN_APP) window.ZolaApp.setSpeaker(speakerOn());
         btn.addEventListener("click", () => {
             try { localStorage.setItem("zola_speaker", speakerOn() ? "off" : "on"); } catch { /* ignore */ }
             show();
+            if (IN_APP) window.ZolaApp.setSpeaker(speakerOn());
             if (speakerOn() && speech) releaseMic(); // switch now if she's talking
             toast(speakerOn() ? "Loudspeaker" : "Earpiece", speakerOn() ? "Zola talks through the loudspeaker. Tap the circle to interrupt her." : "Zola talks through the earpiece, and you can talk over her.");
         });
     }
-    const usesSpeaker = () => state.live && isMobileDevice() && speakerOn();
+    // In the Android app the loudspeaker is switched natively, so the microphone never has to let go
+    const usesSpeaker = () => state.live && isMobileDevice() && speakerOn() && !IN_APP;
 
     function releaseMic() {
         try { dg.src?.disconnect(); dg.proc?.disconnect(); } catch { /* ignore */ }
@@ -1953,6 +2011,7 @@
         $("zola-ringtone-box").hidden = $("call-sound").value !== "zola";
         $("call-sound").onchange = () => { $("zola-ringtone-box").hidden = $("call-sound").value !== "zola"; };
         setupRingtoneSettings();
+        renderAndroidBox();
         $("nag-minutes").value = String(s.nag_minutes || 60);
         $("nag-urgent").value = String(s.nag_urgent_minutes || 30);
         $("quiet-end").value = s.quiet_end || "";

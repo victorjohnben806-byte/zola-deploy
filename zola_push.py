@@ -77,11 +77,14 @@ def devices(email: str) -> dict:
 
 
 def send(email: str, title: str, body: str, url: str = "/", tag: str = "", actions: list | None = None, act: dict | None = None,
-         ring: bool = False, only_mobile: bool = False) -> int:
-    """Push to every device the user turned notifications on for (or only their phones). Returns how many got it."""
+         ring: bool = False, only_mobile: bool = False, skip_mobile: bool = False) -> int:
+    """Push to every device the user turned notifications on for (or only their phones, or only her computers when
+    her phone already got it through the Zola Android app). Returns how many got it."""
     subs = get_user(email).get("web_push") or []
     if only_mobile:
         subs = [x for x in subs if x.get("device") == "mobile"]
+    if skip_mobile:
+        subs = [x for x in subs if x.get("device") != "mobile"]
     if not subs:
         return 0
     try:

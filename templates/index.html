@@ -340,6 +340,10 @@
                 <section class="set-section">
                     <h3><svg class="ic"><use href="#i-phone"/></svg>Phone &amp; WhatsApp</h3>
                     <p class="set-help">Zola can ring your phone (you can talk back) and message you on WhatsApp.</p>
+                    <div class="app-box" id="android-app-box" hidden>
+                        <p class="set-hint" id="android-app-text"></p>
+                        <div class="set-row" id="android-app-fixes"></div>
+                    </div>
                     <p class="set-note" id="contact-unavailable" hidden></p>
                     <label class="set-label" for="phone">Your mobile number</label>
                     <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+234 801 234 5678">
@@ -352,6 +356,7 @@
                         <option value="phone">My phone only</option>
                         <option value="all">All my devices (phone and computer)</option>
                     </select>
+                    <div class="web-calls-only">
                     <label class="set-label" for="call-sound">Calls ring with</label>
                     <select id="call-sound">
                         <option value="phone">My phone's sound (pick it in your phone's settings, below)</option>
@@ -371,13 +376,14 @@
                     </div>
                     <input type="file" id="ringtone-file" accept="audio/*" hidden>
                     </div>
-                    <p class="set-hint" id="ringtone-hint">Calls vibrate like a phone ringing and stay on screen until you answer. With "My phone's sound" they play the sound your phone uses for Zola, even while Zola is open.</p>
+                    </div>
+                    <p class="set-hint web-calls-only" id="ringtone-hint">Calls vibrate like a phone ringing and stay on screen until you answer. With "My phone's sound" they play the sound your phone uses for Zola, even while Zola is open.</p>
                     <label class="set-label" for="alert-sound">Sound for other alerts</label>
                     <select id="alert-sound">
                         <option value="on">Play a sound (same as calls)</option>
                         <option value="calls_only">Silent, so only calls make a sound</option>
                     </select>
-                    <details class="set-help">
+                    <details class="set-help web-calls-only">
                         <summary>Use your phone's ringtone for Zola's calls (Android)</summary>
                         <ol>
                             <li>Set "Calls ring with" to <strong>My phone's sound</strong>, and "Sound for other alerts" to <strong>Silent</strong> so only calls ring. Tap Save.</li>

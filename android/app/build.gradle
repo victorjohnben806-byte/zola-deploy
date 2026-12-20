@@ -1,0 +1,60 @@
+plugins {
+    id "com.android.application"
+}
+
+// Each GitHub build gets a higher number, so a new APK installs over the old one.
+def buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+
+android {
+    namespace "com.zola.assistant"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.zola.assistant"
+        minSdk 26
+        targetSdk 34
+        versionCode buildNumber
+        versionName "1.0." + buildNumber
+        // The Zola server this app opens. Change it here if Zola ever moves.
+        buildConfigField "String", "BASE_URL", "\"https://zola-deploy-v2.onrender.com\""
+    }
+
+    signingConfigs {
+        zola {
+            // A fixed key, kept with the code, so every new build installs as an update of the same app.
+            storeFile rootProject.file("zola.keystore")
+            storePassword "zolaandroid"
+            keyAlias "zola"
+            keyPassword "zolaandroid"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.zola
+        }
+        debug {
+            signingConfig signingConfigs.zola
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.13.1"
+    implementation "com.google.firebase:firebase-messaging:24.0.0"
+}

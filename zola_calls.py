@@ -117,18 +117,25 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     touch_chat(email, chat_id, "Zola")
     _seed_thread(email, chat_id, message, reason)
     phones_only = user_settings(email).get("call_ring_on", "phone") != "all"
-    rang = 0
+    in_app = 0  # the Zola Android app: a real incoming-call screen with the phone's ringtone
+    try:
+        import zola_fcm
+
+        in_app = zola_fcm.send(email, {"type": "call", "call": call_id, "reason": reason or "Call"}, ttl=60)
+    except Exception as e:
+        print(f"[Calls] app call (Android app) failed for {email}: {e}")
+    rang = in_app
     try:
         import zola_push
 
-        rang = zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}",
-                              tag=f"call-{call_id}", ring=True, only_mobile=phones_only)
+        rang += zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}",
+                               tag=f"call-{call_id}", ring=True, only_mobile=phones_only, skip_mobile=bool(in_app))
     except Exception as e:
         print(f"[Calls] app call push failed for {email}: {e}")
     add_notification(email, "Zola called", f"{reason or 'Call'}: {message[:160]}", "call", f"/?call={call_id}")
     if phones_only and not rang:
-        return ("Calling through the Zola app, but no phone could ring: open Zola on your phone and turn on "
-                "notifications (Settings > Alerts) so calls can reach it.")
+        return ("Calling through the Zola app, but no phone could ring: install the Zola Android app (or open Zola on "
+                "your phone and turn on notifications in Settings > Alerts) so calls can reach it.")
     return "Calling through the Zola app" + (" on your phone." if phones_only else ".")
 
 
@@ -141,6 +148,13 @@ def app_call_info(email: str, call_id: str) -> dict | None:
 
 def answered(email: str, call_id: str):
     store.update(f"appcall:{call_id}", {}, lambda c: c.update(answered=True) if c.get("email") == email else None)
+    try:  # answered somewhere: stop it ringing on her other phones
+        import zola_fcm
+
+        if zola_fcm.tokens(email):
+            zola_fcm.send(email, {"type": "call_end", "call": call_id}, ttl=60)
+    except Exception as e:
+        print(f"[Calls] Couldn't stop the ringing elsewhere: {e}")
 
 
 def _seed_thread(email, chat_id, message, reason=""):

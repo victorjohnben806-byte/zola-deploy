@@ -1,0 +1,71 @@
+name: Android app
+
+# Builds the Zola Android app whenever its code changes, and puts the APK at
+# https://github.com/<owner>/<repo>/releases/download/android-latest/zola.apk
+on:
+  push:
+    branches: [zola-next, zola_v2]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build the APK
+        working-directory: android
+        run: |
+          set +e
+          gradle assembleRelease --no-daemon --stacktrace > build.log 2>&1
+          code=$?
+          tail -n 80 build.log
+          exit $code
+
+      - name: Publish the APK
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk zola.apk
+          gh release view android-latest >/dev/null 2>&1 || \
+            gh release create android-latest --target "$GITHUB_SHA" --title "Zola Android app" --notes "Zola for Android" --latest=false
+          gh release upload android-latest zola.apk --clobber
+          gh release edit android-latest --notes "Zola for Android, build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7}). Download zola.apk below and open it on your phone to install or update."
+
+      - name: Share the build result
+        if: always()
+        run: |
+          {
+            echo "Build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7}) on ${GITHUB_REF_NAME}: ${{ job.status }}"
+            echo
+            echo '```'
+            if [ -f android/build.log ]; then
+              grep -nE "error:|warning: \[|FAILURE|What went wrong|e: |Execution failed|> " android/build.log | head -n 120
+              echo "----- last lines -----"
+              tail -n 150 android/build.log
+            else
+              echo "(no build log)"
+            fi
+            echo '```'
+          } > result.md
+          head -c 120000 result.md > notes.md
+          gh release view android-build-log >/dev/null 2>&1 || \
+            gh release create android-build-log --target "$GITHUB_SHA" --title "Android build log" --notes "starting" --prerelease
+          gh release edit android-build-log --notes-file notes.md

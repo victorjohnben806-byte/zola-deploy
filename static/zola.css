@@ -621,3 +621,8 @@ details.set-help summary { cursor: pointer; font-weight: 600; color: var(--text-
 details.set-help summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 details.set-help ol { margin: 8px 0 0; padding-left: 20px; }
 details.set-help li { margin: 4px 0; }
+
+/* Settings > Calls: the Zola Android app */
+.app-box { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin: 4px 0 12px; }
+.app-box .set-hint { margin: 0 0 10px; }
+.app-box .set-row { gap: 8px; }

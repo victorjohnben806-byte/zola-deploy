@@ -10,48 +10,27 @@ from zola_storage import add_notification, all_user_emails, get_user, store, use
 
 _started = False
 _start_lock = threading.Lock()
-_firebase_ready = None
 
 EMAIL_CHECK_EVERY = 4  # ticks -> roughly every 2 minutes with a 30s interval
 
 
 # ---------------------------------------------------------------- push
-def _firebase():
-    global _firebase_ready
-    if _firebase_ready is None:
-        _firebase_ready = False
-        sa = cfg.load_json_secret("FIREBASE_SERVICE_ACCOUNT_JSON", "firebase_service_account.json")
-        if sa:
-            try:
-                import firebase_admin
-                from firebase_admin import credentials
+def push(email: str, title: str, body: str, url: str = "/", tag: str = "", actions: list | None = None,
+         act: dict | None = None) -> int:
+    """An alert on phones with the Zola Android app. Returns how many phones Firebase accepted it for."""
+    try:
+        import zola_fcm
 
-                if not firebase_admin._apps:
-                    firebase_admin.initialize_app(credentials.Certificate(sa))
-                _firebase_ready = True
-            except Exception as e:
-                print(f"[Push] Firebase disabled: {e}")
-    return _firebase_ready
-
-
-def push(email: str, title: str, body: str):
-    tokens = get_user(email).get("fcm_tokens") or []
-    if not tokens or not _firebase():
-        return
-    from firebase_admin import messaging
-
-    for token in tokens:
-        try:
-            messaging.send(
-                messaging.Message(
-                    notification=messaging.Notification(title=title, body=body),
-                    token=token,
-                    android=messaging.AndroidConfig(notification=messaging.AndroidNotification(sound="default")),
-                    apns=messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(sound="default"))),
-                )
-            )
-        except Exception as e:
-            print(f"[Push] {email}: {e}")
+        if not zola_fcm.tokens(email):
+            return 0
+        quiet = user_settings(email).get("alert_sound") == "calls_only"  # "only calls make a sound"
+        return zola_fcm.send(email, {"type": "alert", "title": title, "body": body, "url": url or "/", "tag": tag,
+                                     "silent": "1" if quiet else "",
+                                     "actions": actions[:2] if actions and act else None,
+                                     "act": act if actions and act else None})
+    except Exception as e:
+        print(f"[Push] App push failed for {email}: {e}")
+        return 0
 
 
 def alert_url(email: str, note: dict) -> str:
@@ -70,11 +49,13 @@ def notify(email: str, title: str, body: str, kind: str, link: str = "", whatsap
     """Deliver an alert: in the app, as push notifications, and on WhatsApp if the user turned that on.
     actions/act: buttons on the phone notification (e.g. Done / Snooze) and what they act on."""
     note = add_notification(email, title, body, kind, link)
-    push(email, title, body)  # Firebase (mobile app, if one is ever built)
+    url = alert_url(email, note)
+    in_app = push(email, title, body, url=url, tag=note["id"], actions=actions, act=act)  # the Android app
     try:
         import zola_push
 
-        zola_push.send(email, f"Zola · {title}", body, url=alert_url(email, note), tag=note["id"], actions=actions, act=act)
+        # Phones with the app get it there, so the phone's browser doesn't show it a second time
+        zola_push.send(email, f"Zola · {title}", body, url=url, tag=note["id"], actions=actions, act=act, skip_mobile=bool(in_app))
     except Exception as e:
         print(f"[Push] Web push failed for {email}: {e}")
     if whatsapp is None:
