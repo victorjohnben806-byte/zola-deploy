@@ -21,8 +21,9 @@ final class CallNotifier {
         return ("call:" + callId).hashCode();
     }
 
-    static void ring(Context c, String callId, String reason) {
-        if (callId == null || !callId.matches("a[a-f0-9]{8,32}")) return;
+    /** Returns true when the call is ringing. */
+    static boolean ring(Context c, String callId, String reason) {
+        if (callId == null || !callId.matches("a[a-f0-9]{8,32}")) return false;
         if (reason == null || reason.isEmpty()) reason = "Call";
         int nid = notificationId(callId);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
@@ -59,11 +60,13 @@ final class CallNotifier {
         n.flags |= Notification.FLAG_INSISTENT; // keep ringing until answered, declined or timed out
 
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (nm == null) return;
+        if (nm == null || !nm.areNotificationsEnabled()) return false;
         try {
             nm.notify(nid, n);
+            return true;
         } catch (SecurityException e) {
             android.util.Log.w(Zola.TAG, "Notifications are off for Zola", e);
+            return false;
         }
     }
 

@@ -178,6 +178,7 @@ def oauth2callback():
     session.clear()
     session.permanent = True
     session["user_id"] = email
+    session["google_at"] = time.time()  # just signed in with Google (renews Zola's Google access)
     if after.get("to") == "/app/link" and time.time() - float(after.get("at") or 0) < 900:
         return redirect("/app/link")  # signing in for the Android app: hand the session back to it
     return redirect("/")
@@ -1352,7 +1353,9 @@ def android_app_link():
     """Google won't sign in inside apps, so the app opens this page in the browser. Once signed in here, the
     'Open the Zola app' button hands a one-time code back to the app, which swaps it for its own session."""
     email = session.get("user_id")
-    if not email:
+    # Always go through Google here, even if this browser is already signed in to Zola: the app usually lands
+    # here because Google's access ran out, and only a fresh Google sign-in renews it.
+    if not email or time.time() - float(session.get("google_at") or 0) > 600:
         session["after_login"] = {"to": "/app/link", "at": time.time()}
         return redirect("/login")
     import secrets
@@ -1370,6 +1373,15 @@ font-size:18px;font-weight:600;margin-top:20px}}p{{color:#aeb6c6;max-width:340px
 the next 5 minutes.</p><a class="btn" href="{intent}">Open the Zola app</a></main>
 <script>setTimeout(function(){{location.href={json.dumps(intent)};}},300);</script></body></html>"""
     return Response(page, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/app/call-rang", methods=["POST"])
+def android_call_rang():
+    """The app reports that a call is ringing on the phone (the call id is the key; nothing else is shared)."""
+    call_id = str((request.get_json(silent=True) or {}).get("call") or "")
+    if re.fullmatch(r"a[a-f0-9]{8,32}", call_id):
+        zola_calls.rang_in_app(call_id)
+    return jsonify(status="success")
 
 
 @app.route("/app/claim")

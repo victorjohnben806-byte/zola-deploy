@@ -133,6 +133,8 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     except Exception as e:
         print(f"[Calls] app call push failed for {email}: {e}")
     add_notification(email, "Zola called", f"{reason or 'Call'}: {message[:160]}", "call", f"/?call={call_id}")
+    if in_app:
+        threading.Thread(target=_check_app_rang, args=(email, call_id, reason, phones_only), daemon=True).start()
     if phones_only and not rang:
         return ("Calling through the Zola app, but no phone could ring: install the Zola Android app (or open Zola on "
                 "your phone and turn on notifications in Settings > Alerts) so calls can reach it.")
@@ -144,6 +146,36 @@ def app_call_info(email: str, call_id: str) -> dict | None:
     if not c or c.get("email") != email or time.time() - c["created_at"] > 6 * 3600:
         return None
     return {"chat_id": c["chat_id"], "message": c["message"], "reason": c.get("reason", ""), "answered": c.get("answered", False)}
+
+
+APP_RING_WAIT = 25  # seconds to hear back from the Android app before ringing another way
+
+
+def rang_in_app(call_id: str):
+    if store.get(f"appcall:{call_id}"):
+        store.update(f"appcall:{call_id}", {}, lambda c: c.update(rang_at=time.time()))
+
+
+def _check_app_rang(email: str, call_id: str, reason: str, phones_only: bool):
+    """If the Android app didn't say the call is ringing (phone asleep, or the phone stopped Zola running in the
+    background), ring the phone's browser instead and tell her why, so a call she asked for is never silent."""
+    time.sleep(APP_RING_WAIT)
+    try:
+        info = store.get(f"appcall:{call_id}", {}) or {}
+        if info.get("rang_at") or info.get("answered"):
+            print(f"[Calls] {email}: call {call_id} rang in the Android app")
+            return
+        print(f"[Calls] {email}: the Android app didn't ring for call {call_id}; ringing the phone's browser instead")
+        import zola_push
+
+        backup = zola_push.send(email, "📞 Zola is calling", f"{reason or 'Call'}: tap to answer", url=f"/?call={call_id}",
+                                tag=f"call-{call_id}", ring=True, only_mobile=phones_only)
+        add_notification(email, "Zola's call didn't ring in the app",
+                         "Your phone didn't let the Zola app ring" + (", so it rang through Chrome instead" if backup else "") +
+                         ". To fix it: Settings > Apps > Zola > Battery > No restrictions (Unrestricted), and turn on "
+                         "Auto-start for Zola if your phone has it.", "call", f"/?call={call_id}")
+    except Exception as e:
+        print(f"[Calls] Couldn't check the app call {call_id}: {e}")
 
 
 def answered(email: str, call_id: str):

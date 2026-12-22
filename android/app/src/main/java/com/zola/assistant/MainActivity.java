@@ -180,6 +180,7 @@ public class MainActivity extends Activity {
             pageReady = Zola.HOST.equals(u.getHost());
             CookieManager.getInstance().flush();
             Zola.registerTokenAsync(MainActivity.this);
+            if (pageReady) askToRunInBackground();
         }
     }
 
@@ -299,6 +300,36 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             openOutside(Uri.parse(url));
         }
+    }
+
+    /** Phones (Itel especially) stop apps that run in the background, and then Zola's calls can't ring.
+     *  Once signed in, explain that and open the setting. Asks again after each update while it's still off. */
+    private void askToRunInBackground() {
+        String cookie = Zola.cookie();
+        if (cookie == null || cookie.isEmpty()) return;
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+        String asked = "asked_battery_" + BuildConfig.VERSION_CODE;
+        if (Zola.prefs(this).getBoolean(asked, false)) return;
+        Zola.prefs(this).edit().putBoolean(asked, true).apply();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Let Zola ring when your phone is asleep")
+                .setMessage("Your phone stops apps running in the background to save battery, and then Zola's calls "
+                        + "can't ring. On the next screen, tap Allow.\n\nIf your phone has an Auto-start or "
+                        + "Phone Master setting, turn on Auto-start for Zola there too.")
+                .setPositiveButton("Continue", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception ignored) { }
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
     private void askForNotifications() {

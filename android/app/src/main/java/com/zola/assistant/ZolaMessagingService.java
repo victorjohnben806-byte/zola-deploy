@@ -21,7 +21,13 @@ public class ZolaMessagingService extends FirebaseMessagingService {
         Map<String, String> d = message.getData();
         String type = d.get("type");
         if ("call".equals(type)) {
-            CallNotifier.ring(this, d.get("call"), d.get("reason"));
+            String callId = d.get("call");
+            if (CallNotifier.ring(this, callId, d.get("reason"))) {
+                // Tell Zola it's ringing, so it doesn't ring the phone another way as a backup
+                try {
+                    Zola.request("POST", "/app/call-rang", new org.json.JSONObject().put("call", callId).toString(), null);
+                } catch (Throwable ignored) { }
+            }
         } else if ("call_end".equals(type)) {
             CallNotifier.stop(this, d.get("call"));
         } else if ("alert".equals(type)) {
