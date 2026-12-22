@@ -133,6 +133,7 @@ def app_call(email: str, message: str, reason: str = "", respect_quiet: bool = T
     except Exception as e:
         print(f"[Calls] app call push failed for {email}: {e}")
     add_notification(email, "Zola called", f"{reason or 'Call'}: {message[:160]}", "call", f"/?call={call_id}")
+    print(f"[Calls] {email}: app call {call_id} ({reason or 'Call'}): Android app {in_app}, browser {rang - in_app}")
     if in_app:
         threading.Thread(target=_check_app_rang, args=(email, call_id, reason, phones_only), daemon=True).start()
     if phones_only and not rang:

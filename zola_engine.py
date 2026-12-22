@@ -121,6 +121,7 @@ def process_reminders(email: str, now: datetime | None = None):
     for msg in due:
         notify(email, "Reminder", msg, "reminder")
     for task in to_call:
+        print(f"[Calls] {email}: reminder '{task}' asks for a call")
         call(email, f"This is your reminder: {task}.", "Reminder", respect_quiet=False)  # explicitly asked for
 
 

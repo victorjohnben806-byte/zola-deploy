@@ -6,10 +6,19 @@ On Render:     gunicorn whatsapp_agent:app --workers 1 --threads 8 --timeout 180
 """
 import json
 import queue
+import sys
 import threading
 import os
 import re
 import time
+
+# Write each log line straight away: under gunicorn Python holds them back and writes them in batches,
+# so recent lines were missing from Render's logs (and lost when the server restarted).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(line_buffering=True)
+    except Exception:
+        pass
 import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
