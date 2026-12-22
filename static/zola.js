@@ -151,6 +151,7 @@
             if (!st.notifications) todo.push(["notifications", "Turn on notifications"]);
             if (st.full_screen === false) todo.push(["full_screen", "Allow full-screen calls"]);
             if (!st.battery) todo.push(["battery", "Let Zola run in the background"]);
+            if (st.overlay === false) todo.push(["overlay", "Let calls open full screen (display over other apps)"]);
             text.textContent = !st.push
                 ? "Zola app: calls aren't connected yet. Zola's server still needs its Firebase settings."
                 : todo.length ? "Zola app: tap each button below so calls ring even when your phone is locked or asleep."

@@ -63,6 +63,15 @@ final class CallNotifier {
         if (nm == null || !nm.areNotificationsEnabled()) return false;
         try {
             nm.notify(nid, n);
+            // Some phones (Itel, Tecno, Infinix...) show a full-screen call as a plain notification. With
+            // "Display over other apps" allowed, open the call screen ourselves, like WhatsApp does.
+            if (android.provider.Settings.canDrawOverlays(c)) {
+                try {
+                    c.startActivity(full);
+                } catch (Exception e) {
+                    android.util.Log.w(Zola.TAG, "Couldn't open the call screen", e);
+                }
+            }
             return true;
         } catch (SecurityException e) {
             android.util.Log.w(Zola.TAG, "Notifications are off for Zola", e);

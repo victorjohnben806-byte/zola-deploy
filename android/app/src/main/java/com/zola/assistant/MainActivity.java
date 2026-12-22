@@ -180,7 +180,7 @@ public class MainActivity extends Activity {
             pageReady = Zola.HOST.equals(u.getHost());
             CookieManager.getInstance().flush();
             Zola.registerTokenAsync(MainActivity.this);
-            if (pageReady) askToRunInBackground();
+            if (pageReady && !askToRunInBackground()) askForCallScreen();
         }
     }
 
@@ -304,13 +304,13 @@ public class MainActivity extends Activity {
 
     /** Phones (Itel especially) stop apps that run in the background, and then Zola's calls can't ring.
      *  Once signed in, explain that and open the setting. Asks again after each update while it's still off. */
-    private void askToRunInBackground() {
+    private boolean askToRunInBackground() {
         String cookie = Zola.cookie();
-        if (cookie == null || cookie.isEmpty()) return;
+        if (cookie == null || cookie.isEmpty()) return true; // not signed in yet: ask nothing
         PowerManager pm = getSystemService(PowerManager.class);
-        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return false;
         String asked = "asked_battery_" + BuildConfig.VERSION_CODE;
-        if (Zola.prefs(this).getBoolean(asked, false)) return;
+        if (Zola.prefs(this).getBoolean(asked, false)) return false;
         Zola.prefs(this).edit().putBoolean(asked, true).apply();
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Let Zola ring when your phone is asleep")
@@ -325,6 +325,32 @@ public class MainActivity extends Activity {
                         try {
                             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                     Uri.parse("package:" + getPackageName())));
+                        } catch (Exception ignored) { }
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
+        return true;
+    }
+
+    /** Itel and similar phones show a full-screen call as a plain notification unless Zola may "display over
+     *  other apps". Explain once per version, then open that setting. */
+    private void askForCallScreen() {
+        if (Settings.canDrawOverlays(this)) return;
+        String asked = "asked_overlay_" + BuildConfig.VERSION_CODE;
+        if (Zola.prefs(this).getBoolean(asked, false)) return;
+        Zola.prefs(this).edit().putBoolean(asked, true).apply();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Show Zola's calls full screen")
+                .setMessage("Your phone shows Zola's calls as a plain notification. To get the full call screen with "
+                        + "Answer and Decline, turn on \"Display over other apps\" (sometimes called \"Appear on top\") "
+                        + "for Zola on the next screen.")
+                .setPositiveButton("Continue", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
                         } catch (Exception ignored) { }
                     }
                 })
@@ -381,6 +407,7 @@ public class MainActivity extends Activity {
                 o.put("notifications", nm != null && nm.areNotificationsEnabled());
                 o.put("full_screen", Build.VERSION.SDK_INT < 34 || (nm != null && nm.canUseFullScreenIntent()));
                 o.put("battery", pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName()));
+                o.put("overlay", Settings.canDrawOverlays(c));
                 o.put("push", !Zola.prefs(c).getString("token", "").isEmpty());
             } catch (Exception ignored) { }
             return o.toString();
@@ -396,6 +423,8 @@ public class MainActivity extends Activity {
                     i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + pkg));
                 } else if ("full_screen".equals(which) && Build.VERSION.SDK_INT >= 34) {
                     i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + pkg));
+                } else if ("overlay".equals(which)) {
+                    i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + pkg));
                 } else if ("sound".equals(which)) {
                     i = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, pkg).putExtra(Settings.EXTRA_CHANNEL_ID, Zola.CH_CALLS);

@@ -75,8 +75,10 @@ def call(email: str, message: str, reason: str, respect_quiet: bool = True):
 
         result = zola_calls.place_call(email, message, reason=reason, respect_quiet=respect_quiet)
         print(f"[Calls] {email}: {result}")
+        return result
     except Exception as e:
         print(f"[Calls] {email}: {e}")
+        return ""
 
 
 # ---------------------------------------------------------------- reminders
@@ -111,18 +113,22 @@ def process_reminders(email: str, now: datetime | None = None):
                         late = (now - parse_dt(t["trigger_time_iso"], tz_name)).total_seconds() > 1800
                     except Exception:
                         pass
-                    due.append(("(Late) " if late else "") + t.get("message", r.get("task_name", "Reminder")))
+                    text = ("(Late) " if late else "") + t.get("message", r.get("task_name", "Reminder"))
                     if t.get("call"):
-                        to_call.append(r.get("task_name", "your reminder"))
+                        to_call.append((r.get("task_name", "your reminder"), text))  # rings instead of a notification
+                    else:
+                        due.append(text)
             if r.get("triggers") and all(t.get("sent") for t in r["triggers"]):
                 r["completed"] = True
 
     store.update(f"reminders:{email}", [], _mark)
     for msg in due:
         notify(email, "Reminder", msg, "reminder")
-    for task in to_call:
+    for task, text in to_call:
         print(f"[Calls] {email}: reminder '{task}' asks for a call")
-        call(email, f"This is your reminder: {task}.", "Reminder", respect_quiet=False)  # explicitly asked for
+        result = call(email, f"This is your reminder: {task}.", task[:60], respect_quiet=False)  # explicitly asked for
+        if not str(result).startswith("Calling"):  # the call couldn't go out: at least send the reminder
+            notify(email, "Reminder", text, "reminder")
 
 
 # ---------------------------------------------------------------- inbox
