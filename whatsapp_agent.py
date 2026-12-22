@@ -292,6 +292,16 @@ def index():
     return render_template("index.html", v=ASSET_VERSION)
 
 
+@app.route("/privacy")
+def privacy_page():
+    return render_template("legal.html", page="privacy", title="Privacy policy")
+
+
+@app.route("/terms")
+def terms_page():
+    return render_template("legal.html", page="terms", title="Terms of service")
+
+
 @app.route("/healthz")
 def healthz():
     try:  # the uptime monitor's visit keeps Zola warm, not just awake

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Zola</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #0c1019; color: #e6e9ef; margin: 0; line-height: 1.6; }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 22px 64px; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 32px 0 8px; }
+  p, li { color: #c3c9d5; }
+  a { color: #7cc4ff; }
+  .muted { color: #8a93a6; font-size: 14px; }
+</style>
+</head>
+<body><main>
+<h1>{{ title }}</h1>
+<p class="muted">Last updated 22 December 2026 · <a href="/">Back to Zola</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
+{% if page == "privacy" %}
+<p>Zola is a personal AI assistant. It reads and acts on your Google account only to do the things you ask it to do. This page explains what it uses, what it keeps, and how to remove it.</p>
+
+<h2>What Zola can access</h2>
+<p>When you sign in with Google, you choose to let Zola use your Gmail, Google Calendar, Google Drive, Google Tasks, Google Contacts and YouTube, plus your name and email address. Zola uses them only to do what you ask: for example reading and replying to email, setting up events and reminders, finding and organising files, and alerting you about messages you're waiting for.</p>
+
+<h2>What Zola keeps</h2>
+<ul>
+  <li>Your Google sign-in tokens, so Zola can keep working for you without asking you to sign in each time.</li>
+  <li>Your chats with Zola, reminders, to-do items, settings, and short notes Zola saves to remember your preferences.</li>
+  <li>If you use the Android app, a notification token so Zola can ring your phone.</li>
+</ul>
+<p>This is stored in Zola's database and is used only to run Zola for you.</p>
+
+<h2>Who else sees it</h2>
+<p>To understand your requests and write replies, the relevant parts of your messages and of the Google data needed for that request are sent to the AI service that powers Zola (Anthropic's Claude). Speech features may send audio to a speech service. Notifications pass through Google Firebase. Zola does not sell your data, does not use it for advertising, and does not share it with anyone else.</p>
+
+<h2>Google user data</h2>
+<p>Zola's use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements. Google data is used only to provide the features you use in Zola, and is not used to train AI models.</p>
+
+<h2>Removing your data</h2>
+<p>You can stop Zola's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. To have your data deleted from Zola, ask through the contact email shown on Zola's Google sign-in screen, and it will be removed.</p>
+{% else %}
+<p>Zola is a personal AI assistant. By using it you agree to these terms.</p>
+
+<h2>Using Zola</h2>
+<ul>
+  <li>Zola acts on your Google account only when you ask it to, or through features you turn on (such as reminders and email alerts).</li>
+  <li>Zola asks you to confirm before it sends anything to other people, and it never pays for anything on your behalf.</li>
+  <li>You're responsible for what you ask Zola to do and for checking important results. AI can make mistakes.</li>
+</ul>
+
+<h2>Availability</h2>
+<p>Zola is provided as it is, without guarantees. It may be changed, paused or stopped at any time.</p>
+
+<h2>Your data</h2>
+<p>How Zola handles your data is explained in the <a href="/privacy">privacy policy</a>. You can stop Zola's access to your Google account at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+{% endif %}
+</main></body>
+</html>
