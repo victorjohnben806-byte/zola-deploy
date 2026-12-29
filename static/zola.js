@@ -449,6 +449,20 @@
         return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
     }
 
+    // A message's time, like WhatsApp: "10:52 AM" (or "10:52" where the phone uses a 24-hour clock)
+    function timeLabel(ts) {
+        return new Date((ts || Date.now() / 1000) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    }
+
+    function stampTime(bubble, at) {
+        if (at === false) return; // an old message saved before times were kept
+        const t = document.createElement("span");
+        t.className = "msg-time";
+        t.textContent = timeLabel(at);
+        const tools = bubble.querySelector(".msg-tools");
+        if (tools) bubble.insertBefore(t, tools); else bubble.appendChild(t);
+    }
+
     function addDayLine(label) {
         const el = document.createElement("div");
         el.className = "day-line";
@@ -468,6 +482,29 @@
         });
     }
 
+    // While scrolling, the date of the messages at the top floats in a pill (like WhatsApp), then fades away
+    let dateFloatTimer = null, scrolledByHand = 0;
+    function updateDateFloat() {
+        const msgs = $("messages"), pill = $("date-float");
+        if (!pill || msgs.hidden) return;
+        if (Date.now() - scrolledByHand > 1000) return; // only when she scrolls, not when a new message arrives
+        const top = msgs.scrollTop + 8;
+        let label = "";
+        for (const line of msgs.querySelectorAll(".day-line")) {
+            if (line.offsetTop - msgs.offsetTop <= top) label = line.textContent; else break;
+        }
+        if (!label) { pill.classList.remove("show"); return; }
+        pill.textContent = label;
+        pill.style.top = `${msgs.offsetTop + 10}px`;
+        pill.hidden = false;
+        pill.classList.add("show");
+        clearTimeout(dateFloatTimer);
+        dateFloatTimer = setTimeout(() => pill.classList.remove("show"), 1500);
+    }
+    ["wheel", "touchmove", "pointerdown", "keydown"].forEach((ev) =>
+        $("messages").addEventListener(ev, () => { scrolledByHand = Date.now(); }, { passive: true }));
+    $("messages").addEventListener("scroll", updateDateFloat, { passive: true });
+
     function ensureToday() {
         if (lastDayLine() !== "Today" && $("messages").querySelector(".msg")) addDayLine("Today");
     }
@@ -477,9 +514,9 @@
             const label = dayLabel(m.at);
             if (label !== lastDayLine()) addDayLine(label);
         }
-        if (m.role === "user") addUserMessage(m.content, m.attachments || [], false, m.reply_to || null);
+        if (m.role === "user") addUserMessage(m.content, m.attachments || [], false, m.reply_to || null, m.at || false);
         else if (m.role === "event") addEvent(m.content);
-        else addZolaMessage(m.content, { animate: false });
+        else addZolaMessage(m.content, { animate: false, at: m.at || false });
     }
 
     async function openChat(id, { quiet = false } = {}) {
@@ -613,7 +650,7 @@
     function showMessages() { $("welcome").hidden = true; $("messages").hidden = false; }
     function scrollDown() { const m = $("messages"); m.scrollTop = m.scrollHeight; }
 
-    function addUserMessage(text, files, animate = true, reply = null) {
+    function addUserMessage(text, files, animate = true, reply = null, at = null) {
         showMessages();
         const el = document.createElement("div");
         el.className = "msg user";
@@ -621,6 +658,7 @@
         const pills = files.length ? `<div class="bubble-files">${files.map((f) => `<span class="file-pill">📎 ${escapeHtml(f)}</span>`).join("")}</div>` : "";
         const quote = reply ? `<span class="quote"><strong>${escapeHtml(reply.kind === "alert" ? reply.title || "Alert" : "Zola")}</strong><span>${escapeHtml(reply.body || "")}</span></span>` : "";
         el.innerHTML = `<div class="bubble">${quote}${escapeHtml(text)}${pills}</div>`;
+        stampTime(el.querySelector(".bubble"), at);
         $("messages").appendChild(el);
         scrollDown();
     }
@@ -633,7 +671,7 @@
         $("messages").appendChild(el);
     }
 
-    function addZolaMessage(text, { kind = "", animate = true } = {}) {
+    function addZolaMessage(text, { kind = "", animate = true, at = null } = {}) {
         showMessages();
         const isNote = /^\(.*\)$/s.test(text.trim());
         const el = document.createElement("div");
@@ -658,6 +696,7 @@
             speakBtn.addEventListener("click", () => speak(text, speakBtn));
             bubble.appendChild(tools);
         }
+        stampTime(bubble, at);
         $("messages").appendChild(el);
         scrollDown();
         return el;
